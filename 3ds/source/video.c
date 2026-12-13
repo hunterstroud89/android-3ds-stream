@@ -44,6 +44,18 @@ static u32 g_rx_nals = 0, g_dec_ok = 0, g_rendered = 0, g_proc_calls = 0, g_err_
 static u32 g_last_rx = 0;
 static u64 g_last_stats_ms = 0;
 static u32 g_vw = 400, g_vh = 240; /* current stream size (from SPS) */
+/* v0.1.9: copy/rotate a decoded picture into each of the two top back
+ * buffers only once (800x240 rotation is ~2x the work of 400x240; at 60 Hz
+ * vblanks and ~30 fps video half the copies were of an unchanged frame). */
+static u32 g_frame_serial = 0;
+static u16 *g_slot_fb[2] = {NULL, NULL};
+static u32 g_slot_ser[2] = {0, 0};
+static u16 g_slot_h[2] = {0, 0};
+static int g_slot_next = 0;
+static void slots_invalidate(void) {
+    g_slot_fb[0] = g_slot_fb[1] = NULL;
+    g_slot_ser[0] = g_slot_ser[1] = 0;
+}
 
 bool g_mvd_failed_reported = false;
 
@@ -109,9 +121,15 @@ void video_set_mode(ui_video_mode_t mode) {
     /* stream size follows from the next SPS the bridge sends */
 }
 
+/* v0.1.9: the bridge streams 800x240 in EVERY mode (Fit is aspect-correct
+ * 766x240 on the panel's half-width pixels, padded to 800), so the top screen
+ * goes 800 px wide whenever an 800-wide picture is live - full horizontal
+ * resolution for small in-game text. A 400-wide stream (older bridge) keeps
+ * the normal 400 px mode. Idle/disconnected: back to 400 for the status UI. */
 void video_update_screen(void) {
-    bool want = (g_mode == UI_MODE_WIDE) && video_active();
+    bool want = video_active() && g_vw > 400;
     if (want != g_wide_applied) {
+        slots_invalidate();
         gfxSetWide(want);
         g_wide_applied = want;
         net_log("gfxSetWide(%d)", want);
@@ -119,6 +137,7 @@ void video_update_screen(void) {
 }
 
 void video_reset(void) {
+    slots_invalidate();
     g_have_frame = false;
     g_ever_frame = false;
     g_last_frame_ms = 0;
@@ -318,6 +337,8 @@ static void process_one_nal(const u8 *nal, size_t nal_size) {
     g_have_frame = true;
     g_ever_frame = true;
     g_rendered++;
+    if (++g_frame_serial == 0)
+        g_frame_serial = 1;
     if (g_rendered <= 3)
         net_log("rendered #%u %ux%u", (unsigned)g_rendered, (unsigned)g_vw, (unsigned)g_vh);
     g_last_frame_ms = osGetTime();
@@ -365,13 +386,25 @@ void video_feed_nal(const uint8_t *data, uint32_t length) {
 void video_present(void) {
     if (!g_have_frame || !video_active())
         return;
-    if (gfxGetScreenFormat(GFX_TOP) != GSP_RGB565_OES)
+    if (gfxGetScreenFormat(GFX_TOP) != GSP_RGB565_OES) {
+        slots_invalidate();
         return; /* ui_draw switches the format; next frame will copy */
+    }
 
     u16 fbw = 0, fbh = 0; /* libctru: fbw = 240 (panel height), fbh = 400/800 */
     u16 *fb = (u16 *)gfxGetFramebuffer(GFX_TOP, GFX_LEFT, &fbw, &fbh);
     if (!fb || fbw == 0 || fbh == 0)
         return;
+    for (int i = 0; i < 2; i++)
+        if (g_slot_fb[i] == fb && g_slot_h[i] == fbh && g_slot_ser[i] == g_frame_serial)
+            return; /* this back buffer already shows the newest frame (+ LIVE pill) */
+    {
+        int i = g_slot_fb[0] == fb ? 0 : g_slot_fb[1] == fb ? 1 : g_slot_next;
+        g_slot_next = (i + 1) & 1;
+        g_slot_fb[i] = fb;
+        g_slot_h[i] = fbh;
+        g_slot_ser[i] = g_frame_serial;
+    }
     const u16 *src = g_outbuf;
 
     if (g_vw == fbw) {
@@ -380,6 +413,7 @@ void video_present(void) {
         u32 off = (fbh - cols) / 2;
         memset(fb, 0, (size_t)fbw * fbh * 2);
         memcpy(fb + (size_t)off * fbw, src, (size_t)cols * fbw * 2);
+        ui_live_badge_rgb565(fb, fbw, fbh);
         return;
     }
 
@@ -398,6 +432,9 @@ void video_present(void) {
             s += g_vw;
         }
     }
+    /* small translucent LIVE pill, top-left (drawn every frame: the back
+     * buffer is rewritten each present). Doubles its columns at 800 wide. */
+    ui_live_badge_rgb565(fb, fbw, fbh);
 }
 
 /* True while decoded frames are arriving (top screen belongs to MVD). */

@@ -18,7 +18,7 @@ extern "C" {
 #define A3DS_CONTROL_SIZE   8
 #define A3DS_TELEMETRY_SIZE 32
 #define A3DS_DSP_RATE       32728
-#define A3DS_APP_VERSION    "0.1.8"
+#define A3DS_APP_VERSION    "0.1.9"
 #define A3DS_GH_OWNER       "hunterstroud89"
 #define A3DS_GH_REPO        "android-3ds-stream"
 #define A3DS_CIA_ASSET      "android-3ds-stream.cia"

@@ -2,7 +2,14 @@
 
 New 3DS XL homebrew (`.cia`) + NUC bridge that streams a Lenovo Legion Y700 (via the existing `y700` / ws-scrcpy stack on Proxmox) with full 3DS button input and **in-app GitHub Releases auto-updating**.
 
-**Version:** `v0.1.8`
+**Version:** `v0.1.9`
+
+### v0.1.9
+- **Bottom screen:** top-left `Menu` pill (hamburger) + top-right battery readout, and one big plain dark touch pad (no logo, tablet name, fps counter, clock or Mode button). Touching/dragging inside the pad drives the tablet's touchscreen directly. Idle dim to ~10% after 4 s; the first tap only wakes it. All physical buttons go to the game.
+- **Menu:** Resume / Reconnect / Disconnect, Video mode (Fit / Fill / Wide), Sound (now sends CONTROL mute to the bridge), ABXY layout, L/R as triggers, Check updates / Install / Later, Quit app.
+- **Top screen:** small translucent `LIVE` pill top-left over the video; 800x240 video in every mode (Lanczos + CAS 0.30, Fit keeps the tablet's exact aspect).
+- **Latency:** dedicated TCP receive thread (New 3DS core 2) keeps the 8 KB soc window drained; each decoded frame is copied to each back buffer once.
+- **Bridge:** wall-clock frame pacing (no cfr duplicate bursts, steady ~30 fps), GOP 3 s, 1200k / 300k VBV; tablet audio is now mono 32728 Hz s16le (4096-byte chunks, half the bandwidth) with the same +9 dB soft limiter. Pre-v0.1.9 3DS builds keep 400x240 Fit/Fill and stereo audio.
 
 ## Install on New 3DS XL (FBI QR)
 

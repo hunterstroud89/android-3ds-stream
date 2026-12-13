@@ -3,7 +3,11 @@
 #include <stdio.h>
 #include <string.h>
 
-#define AUDIO_CHANNELS   2
+/* v0.1.9: the tablet's audio is mono, so the bridge now sends 32728 Hz s16le
+ * MONO (2048 frames = 4096 bytes per packet, 16 packets/s) instead of a
+ * duplicated stereo stream - half the audio bandwidth (~523 kbps saved).
+ * The mono channel is mixed equally into both 3DS speakers. */
+#define AUDIO_CHANNELS   1
 #define AUDIO_BUF_SAMPLES 2048
 #define AUDIO_BUF_BYTES  (AUDIO_BUF_SAMPLES * AUDIO_CHANNELS * sizeof(s16))
 #define AUDIO_NUM_BUFS   3
@@ -44,9 +48,12 @@ static Result audio_init_inner(void) {
     ndspChnReset(0);
     ndspChnSetInterp(0, NDSP_INTERP_LINEAR);
     ndspChnSetRate(0, (float)A3DS_DSP_RATE);
-    ndspChnSetFormat(0, NDSP_FORMAT_STEREO_PCM16);
+    ndspChnSetFormat(0, NDSP_FORMAT_MONO_PCM16);
 
-    float mix[12] = {1.0f, 1.0f};
+    float mix[12];
+    memset(mix, 0, sizeof(mix));
+    mix[0] = 1.0f; /* front left  */
+    mix[1] = 1.0f; /* front right: mono plays equally out of both speakers */
     ndspChnSetMix(0, mix);
 
     for (int i = 0; i < AUDIO_NUM_BUFS; i++) {

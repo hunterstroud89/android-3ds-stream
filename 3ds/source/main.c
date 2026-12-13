@@ -30,6 +30,16 @@ static void apply_telemetry(app_state_t *st, const uint8_t *p, uint32_t len) {
 
 static void present(app_state_t *st);
 
+/* CONTROL opcode 1: mute/unmute - the bridge stops/starts sending audio. */
+static void send_mute(const app_state_t *st) {
+    if (!net_is_connected())
+        return;
+    uint8_t ctrl[8] = {0};
+    ctrl[0] = A3DS_CTRL_MUTE;
+    ctrl[1] = st->sound_on ? 0 : 1;
+    net_send_packet(A3DS_PKT_CONTROL, ctrl, sizeof(ctrl));
+}
+
 /* Tell the NUC journal whether tablet audio can work on this 3DS. */
 static void log_audio_status(void) {
     bool fw = audio_dspfirm_present();
@@ -52,15 +62,18 @@ static void do_reconnect(app_state_t *st) {
     if (R_SUCCEEDED(r)) {
         st->connected = true;
         snprintf(st->status, sizeof(st->status), "connected");
-        net_log("hello v%s mode=%d sound=%d touchpad=%d swap_triggers=%d", APP_VERSION, (int)st->mode,
+        /* audio=mono: this build plays 32728 Hz s16le MONO (the bridge keeps
+         * sending stereo to older builds that don't say so) */
+        net_log("hello v%s mode=%d sound=%d touchpad=%d swap_triggers=%d audio=mono", APP_VERSION, (int)st->mode,
                 (int)st->sound_on, (int)st->touchpad, (int)st->swap_triggers);
         video_log_state();
         log_audio_status();
         {
             int rrc = 0, rv = 0;
             net_rcvbuf_info(&rrc, &rv);
-            net_log("net rcvbuf set_rc=%d value=%d rx=256K soc=1M", rrc, rv);
+            net_log("net rcvbuf set_rc=%d value=%d rx=256K ring=512K rxthread=1", rrc, rv);
         }
+        send_mute(st);
         uint8_t ctrl[8] = {0};
         ctrl[0] = A3DS_CTRL_SET_MODE;
         ctrl[1] = (uint8_t)st->mode;
@@ -178,13 +191,11 @@ static void do_disconnect(app_state_t *st) {
     snprintf(st->status, sizeof(st->status), "disconnected");
 }
 
-/* Fit -> Wide -> Zoom -> Fit */
-static void cycle_mode(app_state_t *st) {
-    switch (st->mode) {
-    case UI_MODE_FIT: st->mode = UI_MODE_WIDE; break;
-    case UI_MODE_WIDE: st->mode = UI_MODE_FILL; break;
-    default: st->mode = UI_MODE_FIT; break;
-    }
+/* Video mode from the Menu's Fit / Fill / Wide segments */
+static void set_mode(app_state_t *st, ui_video_mode_t m) {
+    if (m == st->mode)
+        return;
+    st->mode = m;
     video_set_mode(st->mode);
     net_log("mode -> %d", (int)st->mode);
     if (net_is_connected()) {
@@ -220,7 +231,7 @@ int main(int argc, char **argv) {
 
     app_state_t st;
     config_load(&st);
-    st.touchpad = false; /* touchpad is a screen you enter, never a boot state */
+    st.touchpad = false; /* runtime only: true while a finger drives the touch pad */
     ui_init();
     snprintf(st.status, sizeof(st.status), "starting...");
     present(&st);
@@ -277,11 +288,12 @@ int main(int argc, char **argv) {
     start_update_check(&st, false);
 
     bool touch_was = false;
-    bool tp_hold = false; /* finger that tapped "Touchpad" must lift before it drives the tablet */
+    bool pad_drive = false; /* this finger went down on the touch pad (not a wake tap / button) */
+    u64 rx_log_ms = 0;
 
     while (aptMainLoop() && !st.quit) {
         /* Every physical button belongs to the tablet: the UI is touch only
-         * (no START/SELECT/B shortcuts). Quit lives in the battery-pill menu. */
+         * (no START/SELECT/B shortcuts). Quit lives in the Menu (top-left pill). */
         hidScanInput();
         power_poll();
 
@@ -290,6 +302,7 @@ int main(int argc, char **argv) {
         bool touching = (hidKeysHeld() & KEY_TOUCH) != 0;
         if (touching && !touch_was) {
             int act = ui_handle_touch(&st, touch, true);
+            pad_drive = (act == UI_ACT_PAD);
             switch (act) {
             case UI_ACT_MENU:
                 ui_menu_set(true);
@@ -302,21 +315,22 @@ int main(int argc, char **argv) {
                 net_log("swap_triggers -> %d", (int)st.swap_triggers);
                 config_save(&st);
                 break;
-            case UI_ACT_MODE:
-                cycle_mode(&st);
+            case UI_ACT_MODE_FIT:
+                set_mode(&st, UI_MODE_FIT);
+                break;
+            case UI_ACT_MODE_FILL:
+                set_mode(&st, UI_MODE_FILL);
+                break;
+            case UI_ACT_MODE_WIDE:
+                set_mode(&st, UI_MODE_WIDE);
                 break;
             case UI_ACT_SOUND:
                 st.sound_on = !st.sound_on;
                 g_sound_cfg = st.sound_on;
                 audio_set_enabled(st.sound_on);
+                send_mute(&st); /* bridge stops/starts streaming audio mid-session */
+                net_log("sound -> %d", (int)st.sound_on);
                 config_save(&st);
-                break;
-            case UI_ACT_TOUCHPAD:
-                st.touchpad = true;
-                tp_hold = true;
-                break;
-            case UI_ACT_TOUCHPAD_EXIT:
-                st.touchpad = false; /* before input_poll_and_send: no tap leaks to the tablet */
                 break;
             case UI_ACT_ABXY:
                 st.abxy_xbox = !st.abxy_xbox;
@@ -348,7 +362,9 @@ int main(int argc, char **argv) {
         }
         touch_was = touching;
         if (!touching)
-            tp_hold = false;
+            pad_drive = false;
+        else
+            ui_touch_activity(); /* no idle dim while a finger is down */
 
         /* Network receive */
         if (net_is_connected()) {
@@ -386,13 +402,19 @@ int main(int argc, char **argv) {
                 st.connected = false;
                 snprintf(st.status, sizeof(st.status), "disconnected");
             }
+            /* only a finger that went down on the pad (menu closed) touches the tablet */
+            st.touchpad = pad_drive && touching && !ui_menu_is_open();
+            input_poll_and_send(&st);
             {
-                /* menu taps must not reach the tablet through touchpad mode */
-                bool tp = st.touchpad;
-                if (ui_menu_is_open() || tp_hold)
-                    st.touchpad = false;
-                input_poll_and_send(&st);
-                st.touchpad = tp;
+                u64 nowms = osGetTime();
+                if (nowms - rx_log_ms >= 10000) {
+                    rx_log_ms = nowms;
+                    u32 peak = 0, fullw = 0;
+                    int c2 = 0;
+                    net_rx_info(&peak, &fullw, &c2);
+                    net_log("rxthread peak_ring=%luB full_waits=%lu n3ds=%d", (unsigned long)peak,
+                            (unsigned long)fullw, c2);
+                }
             }
         } else {
             st.connected = false;

@@ -42,8 +42,14 @@ void input_poll_and_send(app_state_t *st) {
     pkt.circle_y = circle.dy;
     pkt.cstick_x = cstick.dx;
     pkt.cstick_y = cstick.dy;
-    pkt.touch_x = touching ? touch.px : 0;
-    pkt.touch_y = touching ? touch.py : 0;
+    /* While a finger drives the touch pad, send pad-relative coordinates
+     * scaled to 0..319 x 0..239 (the bridge maps that range to the whole
+     * tablet screen). */
+    uint16_t tx = touch.px, ty = touch.py;
+    if (st->touchpad && touching)
+        ui_pad_map(touch, &tx, &ty);
+    pkt.touch_x = touching ? tx : 0;
+    pkt.touch_y = touching ? ty : 0;
     pkt.touch_active = touching ? 1 : 0;
     pkt.abxy_xbox = st->abxy_xbox ? 1 : 0;
     pkt.touchpad = st->touchpad ? 1 : 0;
@@ -56,8 +62,8 @@ void input_poll_and_send(app_state_t *st) {
         a3ds_touch_t tp;
         memset(&tp, 0, sizeof(tp));
         tp.action = A3DS_TOUCH_MOVE;
-        tp.x = (uint16_t)((touch.px * 1600) / 320);
-        tp.y = (uint16_t)((touch.py * 2560) / 240);
+        tp.x = (uint16_t)((tx * 1600) / 320);
+        tp.y = (uint16_t)((ty * 2560) / 240);
         tp.pressure = 512;
         tp.screen_w = 1600;
         tp.screen_h = 2560;

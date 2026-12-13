@@ -39,8 +39,6 @@ void config_load(app_state_t *st) {
             st->mode = (ui_video_mode_t)atoi(val);
         else if (strcmp(key, "sound") == 0)
             st->sound_on = atoi(val) != 0;
-        else if (strcmp(key, "touchpad") == 0)
-            st->touchpad = atoi(val) != 0;
         else if (strcmp(key, "abxy_xbox") == 0)
             st->abxy_xbox = atoi(val) != 0;
         else if (strcmp(key, "swap_triggers") == 0)
@@ -58,7 +56,6 @@ void config_save(const app_state_t *st) {
     fprintf(f, "port=%u\n", (unsigned)st->port);
     fprintf(f, "mode=%d\n", (int)st->mode);
     fprintf(f, "sound=%d\n", st->sound_on ? 1 : 0);
-    fprintf(f, "touchpad=%d\n", st->touchpad ? 1 : 0);
     fprintf(f, "abxy_xbox=%d\n", st->abxy_xbox ? 1 : 0);
     fprintf(f, "swap_triggers=%d\n", st->swap_triggers ? 1 : 0);
     fclose(f);

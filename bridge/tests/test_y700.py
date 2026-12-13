@@ -49,9 +49,10 @@ def test_nal_split():
 
 def test_ffmpeg_cmd_modes():
     cfg = BridgeConfig()
-    assert "pad=400:240" in " ".join(build_ffmpeg_cmd(cfg, 400, 240, 0))
-    assert "crop=400:240" in " ".join(build_ffmpeg_cmd(cfg, 400, 240, 1))
-    assert "scale=800:240," in " ".join(build_ffmpeg_cmd(cfg, 800, 240, 2))
+    # v0.1.9: every mode is 800x240 (Lanczos + CAS)
+    assert "pad=800:240" in " ".join(build_ffmpeg_cmd(cfg, 800, 240, 0))
+    assert "crop=800:240" in " ".join(build_ffmpeg_cmd(cfg, 800, 240, 1))
+    assert "scale=800:240:flags=lanczos," in " ".join(build_ffmpeg_cmd(cfg, 800, 240, 2))
 
 
 def test_parse_sps_size_real_tablet_config():
@@ -64,7 +65,7 @@ def test_parse_sps_size_real_tablet_config():
 
 def test_ffmpeg_rate_control_compact_keyframes():
     cfg = BridgeConfig()
-    cmd = build_ffmpeg_cmd(cfg, 400, 240, 0)
-    assert cmd[cmd.index("-g") + 1] == "60"          # 2 s GOP at 30 fps
-    assert cmd[cmd.index("-bufsize") + 1] == "500k"  # ~0.33 s VBV -> IDR < 64 KB
-    assert cmd[cmd.index("-maxrate") + 1] == cfg.bitrate == "1500k"
+    cmd = build_ffmpeg_cmd(cfg, 800, 240, 0)
+    assert cmd[cmd.index("-g") + 1] == "90"          # 3 s GOP at 30 fps
+    assert cmd[cmd.index("-bufsize") + 1] == "300k"  # 0.25 s VBV -> compact IDRs
+    assert cmd[cmd.index("-maxrate") + 1] == cfg.bitrate == "1200k"

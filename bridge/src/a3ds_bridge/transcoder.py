@@ -15,23 +15,67 @@ MODE_FILL = 1
 MODE_WIDE = 2
 
 
-def build_ffmpeg_cmd(cfg: BridgeConfig, width: int, height: int, mode: int = MODE_FIT) -> list:
+def _even(v: float) -> int:
+    return max(2, int(round(v / 2.0)) * 2)
+
+
+def build_vf(cfg: BridgeConfig, width: int, height: int, mode: int,
+             src_w: int = 1280, src_h: int = 800) -> str:
+    """Pacing + scaling filter chain.
+
+    Pacing (fixes the 36 fps stutter-and-jump): the raw h264 demuxer's
+    timestamps don't follow -use_wallclock_as_timestamps, so the old
+    -r 30 -fps_mode cfr passed ~half of a 60-90 fps tablet stream (measured 36-43
+    fps) in uneven bursts. Instead: stamp each frame with the real wall clock
+    (RTCTIME), drop frames closer than min_frame_gap_ms to the previous kept one
+    (no duplicates, ever), then renumber at 1/fps so x264 rate control sees a
+    clean constant 30 fps.
+
+    Scaling (Option D): the New 3DS XL top panel is 800 columns of half-width
+    pixels, so every mode is encoded 800x240 with Lanczos + light CAS:
+      Fit  - exact tablet aspect on half-width pixels (1280x800 -> 768x240), padded to 800
+      Fill - aspect-preserving cover, centre-cropped to 800x240
+      Wide - stretched to 800x240
+    """
+    gap = max(0.0, cfg.min_frame_gap_ms) / 1000.0
+    pace = ("setpts='(RTCTIME-RTCSTART)/(TB*1000000)',"
+            f"select='isnan(prev_selected_t)+gte(t-prev_selected_t\\,{gap:.4f})',"
+            f"settb=1/{cfg.fps},setpts=N,")
+    sw, sh = max(1, src_w), max(1, src_h)
+    # 800-wide output = the panel's half-width pixels; 400-wide (legacy clients) = square pixels
+    aspect_px = (2.0 if width >= 800 else 1.0) * sw / sh
+    if mode == MODE_WIDE:
+        scale = f"scale={width}:{height}:flags=lanczos"
+    elif mode == MODE_FILL:
+        cover_w = height * aspect_px
+        if cover_w >= width:
+            scale = (f"scale={_even(cover_w)}:{height}:flags=lanczos,"
+                     f"crop={width}:{height}")
+        else:
+            scale = (f"scale={width}:{_even(width / aspect_px)}:flags=lanczos,"
+                     f"crop={width}:{height}")
+    else:
+        fit_w = min(width, _even(height * aspect_px))
+        fit_h = height
+        if fit_w == width:
+            fit_h = min(height, _even(width / aspect_px))
+        scale = (f"scale={fit_w}:{fit_h}:flags=lanczos,"
+                 f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2")
+    vf = pace + scale + ",setsar=1"
+    if cfg.sharpen > 0:
+        vf += f",cas={cfg.sharpen:g}"
+    return vf + ",format=yuv420p"
+
+
+def build_ffmpeg_cmd(cfg: BridgeConfig, width: int, height: int, mode: int = MODE_FIT,
+                     src_w: int = 1280, src_h: int = 800) -> list:
     """Annex-B H.264 on stdin -> Constrained Baseline 3.1 Annex-B on stdout.
 
-    The tablet sends frames only when the screen changes (and up to ~90/s when it
-    animates), so frames are stamped with wall-clock time and re-timed to a
-    constant cfg.fps (-fps_mode cfr).  NOTE: do not use -fflags nobuffer - with a
-    pipe it makes ffmpeg discard the whole first GOP (~4 s of startup delay).
+    NOTE: do not use -fflags nobuffer - with a pipe it makes ffmpeg discard the
+    whole first GOP (~4 s of startup delay).
     """
-    if mode == MODE_FILL:
-        vf = (f"scale={width}:{height}:force_original_aspect_ratio=increase,"
-              f"crop={width}:{height}")
-    elif mode == MODE_WIDE:
-        vf = f"scale={width}:{height}"  # 800x240 panel has half-width pixels: stretch
-    else:
-        vf = (f"scale={width}:{height}:force_original_aspect_ratio=decrease,"
-              f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2")
-    vf += ",format=yuv420p"
+    vf = build_vf(cfg, width, height, mode, src_w, src_h)
+    gop = cfg.fps * cfg.gop_seconds
     return [
         cfg.ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin",
         "-fflags", "discardcorrupt", "-flags", "low_delay",
@@ -41,10 +85,11 @@ def build_ffmpeg_cmd(cfg: BridgeConfig, width: int, height: int, mode: int = MOD
         "-an", "-vf", vf,
         "-c:v", "libx264", "-profile:v", "baseline", "-level", "3.1",
         "-preset", "ultrafast", "-tune", "zerolatency",
-        "-bf", "0", "-refs", "1", "-g", str(cfg.fps * cfg.gop_seconds), "-keyint_min", str(cfg.fps),
-        "-sc_threshold", "0", "-x264-params", "sliced-threads=0:slices=1",
+        "-bf", "0", "-refs", "1", "-g", str(gop), "-keyint_min", str(cfg.fps),
+        "-sc_threshold", "0",
+        "-x264-params", "sliced-threads=0:slices=1:rc-lookahead=0:sync-lookahead=0",
         "-b:v", cfg.bitrate, "-maxrate", cfg.bitrate, "-bufsize", cfg.bufsize,
-        "-r", str(cfg.fps), "-fps_mode", "cfr",
+        "-fps_mode", "passthrough",
         "-flush_packets", "1", "-avioflags", "direct",
         "-f", "h264", "pipe:1",
     ]
@@ -56,17 +101,24 @@ class Transcoder:
         self.width = cfg.video_width
         self.height = cfg.video_height
         self.mode = MODE_FIT
+        self.src = (1280, 800)
+        self.legacy = False  # set by the server when the 3DS hello lacks "audio=mono"
         self._proc: Optional[asyncio.subprocess.Process] = None
         self._err_task: Optional[asyncio.Task] = None
         self._header_cache: dict = {}  # nal type -> latest SPS/PPS (with start code)
 
-    async def start(self, mode: int = MODE_FIT) -> None:
+    async def start(self, mode: int = MODE_FIT, src_w: int = 1280, src_h: int = 800) -> None:
         await self.stop()
         self.mode = mode
-        self.width = self.cfg.wide_width if mode == MODE_WIDE else self.cfg.video_width
+        self.src = (src_w, src_h)
+        # v0.1.9: 800x240 in every mode; 3DS builds older than v0.1.9 only go
+        # 800-wide in Wide mode, so they keep 400x240 for Fit/Fill.
+        wide = mode == MODE_WIDE or not self.legacy
+        self.width = self.cfg.wide_width if wide else self.cfg.video_width
         self.height = self.cfg.video_height
-        cmd = build_ffmpeg_cmd(self.cfg, self.width, self.height, mode)
-        log.info("starting ffmpeg (%dx%d mode=%d)", self.width, self.height, mode)
+        cmd = build_ffmpeg_cmd(self.cfg, self.width, self.height, mode, src_w, src_h)
+        log.info("starting ffmpeg (%dx%d mode=%d src=%dx%d vf=%s)", self.width, self.height, mode,
+                 src_w, src_h, cmd[cmd.index("-vf") + 1])
         self._proc = await asyncio.create_subprocess_exec(
             *cmd,
             stdin=asyncio.subprocess.PIPE,

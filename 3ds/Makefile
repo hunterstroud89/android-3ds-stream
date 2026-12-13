@@ -29,7 +29,7 @@ APP_ICON		:=	meta/icon.png
 
 APP_VERSION_MAJOR	:=	0
 APP_VERSION_MINOR	:=	1
-APP_VERSION_MICRO	:=	7
+APP_VERSION_MICRO	:=	9
 
 BANNER_IMAGE	:=	meta/banner.png
 BANNER_AUDIO	:=	meta/banner.wav

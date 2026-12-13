@@ -23,6 +23,7 @@ from a3ds_protocol.framing import (  # noqa: E402
 from .config import BridgeConfig
 from .input_mapper import GamepadSession, parse_input_packet, touch_to_inject_msg
 from .transcoder import Transcoder, silence_pcm
+from .tablet_audio import TabletAudio
 from .y700_client import Y700Client, parse_sps_size, wake_messages
 
 log = logging.getLogger("a3ds.server")
@@ -30,6 +31,7 @@ log = logging.getLogger("a3ds.server")
 MAX_PENDING_OUT = 256 * 1024  # drop video beyond this (slow Wi-Fi) until next keyframe
 BACKLOG_LOG_MIN = 48 * 1024   # log write-buffer size when it grows past this
 BACKLOG_LOG_EVERY = 2.0       # ... at most this often (seconds)
+AUDIO_MAX_PENDING = 128 * 1024  # skip audio chunks (no latency build-up) beyond this
 
 
 def nal_type(nal: bytes) -> int:
@@ -102,6 +104,12 @@ class ClientSession:
         self._need_key_events = 0
         self._last_backlog_log = 0.0
         self._max_idr = 0
+        self._audio: Optional[TabletAudio] = None
+        self._audio_live = False
+        self._audio_sent = 0
+        self._audio_dropped = 0
+        self._hello_evt = asyncio.Event()
+        self._client_mono = False  # 3DS hello says "audio=mono" (v0.1.9+)
 
     async def send_packet(self, ptype: int, payload: bytes = b"", flags: int = 0) -> None:
         if self._closed:
@@ -114,8 +122,12 @@ class ClientSession:
     async def run(self) -> None:
         peer = self.writer.get_extra_info("peername")
         log.info("3DS client connected: %s", peer)
-        await self.send_packet(PacketType.HELLO, b"a3ds-bridge/0.1.7")
-        await self.transcoder.start(self.mode)
+        await self.send_packet(PacketType.HELLO, b"a3ds-bridge/0.1.9")
+        if _CONFIG:
+            dims = parse_sps_size(_CONFIG)
+            if dims:
+                self._stream_w, self._stream_h = dims
+        await self.transcoder.start(self.mode, self._stream_w, self._stream_h)
 
         self.y700 = Y700Client(self.cfg.y700_ws, self.cfg.y700_serial)
         self._tasks = [
@@ -123,7 +135,9 @@ class ClientSession:
             asyncio.create_task(self._video_out_loop()),
             asyncio.create_task(self._telemetry_loop()),
         ]
-        if self.cfg.send_silence:
+        if self.cfg.tablet_audio:
+            self._tasks.append(asyncio.create_task(self._tablet_audio_loop()))
+        elif self.cfg.send_silence:
             self._tasks.append(asyncio.create_task(self._audio_loop()))
 
         try:
@@ -147,6 +161,9 @@ class ClientSession:
             for t in self._tasks:
                 t.cancel()
             await self.transcoder.stop()
+            if self._audio is not None:
+                await self._audio.stop()
+                self._audio = None
             if self.y700:
                 try:
                     if self._pad_ready:
@@ -232,6 +249,10 @@ class ClientSession:
             if dims and dims != (self._stream_w, self._stream_h):
                 self._stream_w, self._stream_h = dims
                 log.info("tablet stream size %dx%d", *dims)
+            if dims and dims != self.transcoder.src and self.mode != 2:
+                # Fit/Fill geometry depends on the tablet's aspect: rebuild the scaler
+                log.info("re-scaling for tablet %dx%d (mode %d)", dims[0], dims[1], self.mode)
+                await self.transcoder.start(self.mode, *dims)
             await self.transcoder.write_h264(nal)
             return
         if t == 5:
@@ -295,6 +316,52 @@ class ClientSession:
         except Exception as e:
             log.debug("video out ended: %s", e)
 
+    async def _tablet_audio_loop(self) -> None:
+        """Live tablet game audio -> PacketType.AUDIO (32728 Hz s16le mono for v0.1.9+, 2048-frame chunks)."""
+        try:
+            while not self._closed:
+                if self.mute:
+                    await asyncio.sleep(0.5)
+                    continue
+                # wait briefly for the 3DS hello: v0.1.9+ asks for mono audio
+                if not self._hello_evt.is_set():
+                    try:
+                        await asyncio.wait_for(self._hello_evt.wait(), 1.5)
+                    except asyncio.TimeoutError:
+                        pass
+                channels = 1 if (self.cfg.audio_mono and self._client_mono) else 2
+                ta = TabletAudio(self.cfg.y700_ws, self.cfg.y700_serial, self.cfg.ffmpeg,
+                                 self.cfg.audio_rate, self.cfg.audio_chunk_frames, channels)
+                self._audio = ta
+                try:
+                    await ta.start()
+                    self._audio_live = True
+                    async for chunk in ta.chunks():
+                        if self._closed or self.mute:
+                            break
+                        if self.writer.transport.get_write_buffer_size() > AUDIO_MAX_PENDING:
+                            self._audio_dropped += 1
+                            continue
+                        await self.send_packet(PacketType.AUDIO, chunk)
+                        self._audio_sent += 1
+                except asyncio.CancelledError:
+                    raise
+                except Exception as e:
+                    log.warning("tablet audio error: %s - retry in 2s", e)
+                finally:
+                    self._audio_live = False
+                    if self._audio is ta:
+                        self._audio = None
+                    await ta.stop()
+                    log.info("tablet audio: %d chunks sent, %d skipped (3DS backlog)",
+                             self._audio_sent, self._audio_dropped)
+                if not self._closed and not self.mute:
+                    await asyncio.sleep(2.0)
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            log.debug("tablet audio loop ended: %s", e)
+
     async def _audio_loop(self) -> None:
         """Optional PCM silence (A3DS_SILENCE=1); real tablet audio is not wired yet."""
         frames = max(1, self.cfg.audio_rate // 50)
@@ -328,7 +395,7 @@ class ClientSession:
                     self.transcoder.width,
                     self.transcoder.height,
                     tablet_up,
-                    1 if (self.cfg.send_silence and not self.mute) else 0,
+                    1 if ((self._audio_live or self.cfg.send_silence) and not self.mute) else 0,
                     b"\x00" * 14,
                 )
                 await self.send_packet(PacketType.TELEMETRY, payload)
@@ -376,7 +443,28 @@ class ClientSession:
         if ptype == PacketType.INPUT:
             await self._handle_input(payload)
         elif ptype == PacketType.LOG:
-            log.info("[3DS] %s", payload[:400].decode("utf-8", "replace").rstrip("\0\n"))
+            text = payload[:400].decode("utf-8", "replace").rstrip("\0\n")
+            log.info("[3DS] %s", text)
+            # the 3DS reports its Sound setting in its hello line; don't stream audio it discards
+            if text.startswith("hello "):
+                self._client_mono = " audio=mono" in text
+                self._hello_evt.set()
+                legacy = not self._client_mono  # pre-v0.1.9 3DS build
+                if legacy != self.transcoder.legacy:
+                    self.transcoder.legacy = legacy
+                    if self.mode != 2:
+                        log.info("legacy 3DS build: %dx240 video for mode %d",
+                                 self.cfg.video_width, self.mode)
+                        self._need_key = True
+                        await self.transcoder.start(self.mode, self._stream_w, self._stream_h)
+                        self._synced = False
+                        self._spawn(self._keyframe_watchdog(0.6))
+            if text.startswith("hello ") and " sound=" in text:
+                mute = " sound=0" in text
+                if mute != self.mute:
+                    self.mute = mute
+                    log.info("3DS sound %s: tablet audio %s", "off" if mute else "on",
+                             "paused" if mute else "on")
         elif ptype == PacketType.TOUCH:
             pass  # absolute touch is derived from INPUT with real stream dimensions
         elif ptype == PacketType.CONTROL and payload:
@@ -387,11 +475,15 @@ class ClientSession:
                     self.mode = arg0 if arg0 in (0, 1, 2) else 0
                     self._need_key = True
                     log.info("video mode -> %d: waiting for keyframe", self.mode)
-                    await self.transcoder.start(self.mode)
+                    await self.transcoder.start(self.mode, self._stream_w, self._stream_h)
                     self._synced = False  # new ffmpeg needs an IDR to start
                     self._spawn(self._keyframe_watchdog(0.6))
-            elif opcode == 1:  # mute
-                self.mute = bool(arg0)
+            elif opcode == 1:  # mute (3DS Sound toggle, sent on connect and mid-session)
+                mute = bool(arg0)
+                if mute != self.mute:
+                    self.mute = mute
+                    log.info("3DS sound %s (CONTROL): tablet audio %s", "off" if mute else "on",
+                             "paused" if mute else "on")
 
 
 async def run_server(cfg: BridgeConfig) -> None:

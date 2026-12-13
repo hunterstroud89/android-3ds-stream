@@ -11,13 +11,17 @@
  * Cocoon-style UI, modelled on the rgds shell's in-game companion
  * (rgds-menu/companion.py, theme "violet-night"), at half its 640x480 scale:
  *
- *  - Now Playing: soft violet-tinted background, battery pill top-right
- *    (no clock), a large centred tile, the title, one status line and two
- *    card buttons (Mode, Touchpad / Connect) along the bottom.
+ *  - Now Playing (v0.1.9): soft violet-tinted background, battery pill
+ *    top-right (no clock) and one big plain dark touch pad - no logo, no
+ *    tablet name, no fps counter, no buttons. Touching/dragging inside the pad
+ *    drives the tablet's touchscreen directly. Video mode lives in the Menu.
+ *  - LIVE indicator: a small translucent pill in the top-left of the TOP
+ *    screen, composited over the video (ui_live_badge_rgb565).
  *  - Idle dim: like companion.py (IDLE_DIM_S 4.0, DIM_MS 600, DIM_ALPHA 230)
  *    the screen fades to ~10% after 4 s without a touch while video plays.
  *    The first tap only wakes it (it never presses a button).
- *  - Tapping the battery pill opens the Menu page (companion "Paused" sheet).
+ *  - Tapping the top-left "Menu" pill (hamburger) opens the Menu page
+ *    (companion "Paused" sheet); the battery pill is a plain readout.
  *  - Touch only: physical buttons always go to the tablet.
  *
  * Text is Inter 500/600/700 and icons are Phosphor, pre-rasterized into
@@ -59,22 +63,26 @@ static inline bool in_rect(rect_t r, int x, int y) {
 /* ---- layout (bottom screen, 320x240) ---- */
 #define PILL_Y 8
 #define PILL_H 20
-static const rect_t R_TILE   = {100, 30, 120, 120};
-static const rect_t R_MODE   = {24, 194, 128, 37};
-static const rect_t R_PAD    = {168, 194, 128, 37};
-static const rect_t R_BACK   = {10, PILL_Y, 68, PILL_H};
+static const rect_t R_TOUCH  = {10, 36, 300, 194}; /* the plain touch pad (below the top bar) */
+#define MENU_PILL_W 62
+static const rect_t R_MENU   = {10, PILL_Y, MENU_PILL_W, PILL_H}; /* top-left "Menu" pill */
 
 /* menu page */
 static const rect_t R_M_RESUME = {12, 38, 84, 42};
 static const rect_t R_M_RECON  = {101, 38, 101, 42};
 static const rect_t R_M_DISC   = {207, 38, 101, 42};
-#define M_ROW_Y0 90
-#define M_ROW_H  24
-static const rect_t R_M_SOUND  = {12, M_ROW_Y0, 296, M_ROW_H};
-static const rect_t R_M_ABXY   = {12, M_ROW_Y0 + M_ROW_H, 296, M_ROW_H};
-static const rect_t R_M_TRIG   = {12, M_ROW_Y0 + 2 * M_ROW_H, 296, M_ROW_H};
-#define M_BOT_Y 176
-#define M_BOT_H 40
+#define M_ROW_Y0 86
+#define M_ROW_H  21
+static const rect_t R_M_MODE   = {12, M_ROW_Y0, 296, M_ROW_H};
+static const rect_t R_M_SOUND  = {12, M_ROW_Y0 + M_ROW_H, 296, M_ROW_H};
+static const rect_t R_M_ABXY   = {12, M_ROW_Y0 + 2 * M_ROW_H, 296, M_ROW_H};
+static const rect_t R_M_TRIG   = {12, M_ROW_Y0 + 3 * M_ROW_H, 296, M_ROW_H};
+/* Video mode segments (Fit / Fill / Wide), right side of the mode row */
+#define SEG_W 42
+#define SEG_H 16
+#define SEG_X0 (308 - 2 - 3 * SEG_W)
+#define M_BOT_Y 178
+#define M_BOT_H 38
 
 static bool g_menu = false;
 static int g_press_action = UI_ACT_NONE;
@@ -121,7 +129,7 @@ void ui_menu_set(bool open) {
 
 static const char *mode_name(ui_video_mode_t m) {
     switch (m) {
-    case UI_MODE_FILL: return "Zoom";
+    case UI_MODE_FILL: return "Fill";
     case UI_MODE_WIDE: return "Wide";
     default: return "Fit";
     }
@@ -279,31 +287,6 @@ static void draw_battery_pill(const g2d_surf_t *s, bool interactive) {
 }
 
 /* ---- Now Playing ---- */
-static void format_bitrate(char *out, size_t cap, uint32_t bps) {
-    if (bps >= 1000000u) {
-        unsigned t = (bps + 50000u) / 100000u;
-        snprintf(out, cap, "%u.%u Mbps", t / 10, t % 10);
-    } else {
-        snprintf(out, cap, "%u kbps", (unsigned)(bps / 1000u));
-    }
-}
-
-static void draw_tile(const g2d_surf_t *s, rect_t b, const g2d_icon_t *ic) {
-    /* companion _cover / gfx.tile: shadowed rounded tile, gradient, big white glyph */
-    g2d_shadow(s, b.x, b.y, b.x + b.w, b.y + b.h, 14, 110, 4, 3);
-    g2d_rrect_aa(s, b.x, b.y, b.x + b.w, b.y + b.h, 14, 0, 0xB7ADFA, 0x6152DE, 255);
-    /* soft lighter quarters like the rgds tile pattern */
-    int q = b.w / 4;
-    g2d_rrect_aa(s, b.x + 6, b.y + 6, b.x + 6 + q, b.y + 6 + q, 6, 0, 0xFFFFFF, 0xFFFFFF, 26);
-    g2d_rrect_aa(s, b.x + b.w - 6 - q, b.y + 6, b.x + b.w - 6, b.y + 6 + q, 6, 0, 0xFFFFFF, 0xFFFFFF, 26);
-    g2d_rrect_aa(s, b.x + 6, b.y + b.h - 6 - q, b.x + 6 + q, b.y + b.h - 6, 6, 0, 0xFFFFFF, 0xFFFFFF, 18);
-    g2d_rrect_aa(s, b.x + b.w - 6 - q, b.y + b.h - 6 - q, b.x + b.w - 6, b.y + b.h - 6, 6, 0, 0xFFFFFF,
-                 0xFFFFFF, 18);
-    g2d_rrect_aa(s, b.x, b.y, b.x + b.w, b.y + b.h, 14, 1.5f, 0xFFFFFF, 0xFFFFFF, 60);
-    g2d_icon_c(s, ic, b.x + b.w / 2 + 1, b.y + b.h / 2 + 2, 0x000000, 50);
-    g2d_icon_c(s, ic, b.x + b.w / 2, b.y + b.h / 2, 0xFFFFFF, 255);
-}
-
 /* One status line: coloured dot + text, centred. */
 static void status_line(const g2d_surf_t *s, int cx, int y, uint32_t dot, const char *txt, uint32_t col,
                         int maxw) {
@@ -311,61 +294,73 @@ static void status_line(const g2d_surf_t *s, int cx, int y, uint32_t dot, const 
     g2d_text_fit(buf, sizeof(buf), &g2d_font_body, txt, maxw - 10);
     int w = g2d_text_w(&g2d_font_body, buf) + 10;
     int x = cx - w / 2;
-    g2d_circle_aa(s, x + 3, g2d_text_vc(&g2d_font_body, 0) * 0 + y + 7, 3, dot, 255);
+    g2d_circle_aa(s, x + 3, y + 7, 3, dot, 255);
     g2d_text(s, &g2d_font_body, x + 10, y, buf, col);
 }
 
-static void now_line(const app_state_t *st, char *out, size_t cap, uint32_t *dot, uint32_t *col) {
-    stream_state_t k = stream_state(st);
-    *dot = state_color(k);
-    *col = C_SUB;
-    if (st->update_progress >= 0) {
-        *dot = C_ACCENT;
-        *col = C_ACCENT_LT;
-        if (st->update_progress >= 100)
-            snprintf(out, cap, "Update installed \xC2\xB7 restart the app");
-        else
-            snprintf(out, cap, "Downloading update \xC2\xB7 %d%%", st->update_progress);
-        return;
+/* Top-left "Menu" pill: hamburger (three lines) + "Menu", same height and
+ * violet-night card styling as the battery pill. Opens the Menu page. */
+static void draw_menu_pill(const g2d_surf_t *s) {
+    rect_t r = R_MENU;
+    bool p = pressed(UI_ACT_MENU);
+    if (p) card_fill(s, r, 8, C_ACCENT_LT, C_ACCENT_DP);
+    else card(s, r, 8);
+    uint32_t ic = p ? 0xFFFFFF : C_ACCENT_LT;
+    float lx = r.x + 9, cy = r.y + r.h / 2.0f;
+    for (int i = -1; i <= 1; i++) {
+        float y = cy + i * 4.0f;
+        g2d_rrect_aa(s, lx, y - 0.8f, lx + 11, y + 0.8f, 0.8f, 0, ic, ic, 255);
     }
-    if (st->offer_update && k != ST_LIVE) {
-        *dot = C_ACCENT;
-        *col = C_ACCENT_LT;
-        snprintf(out, cap, "Update %s ready \xC2\xB7 tap the battery", st->update_tag);
-        return;
-    }
-    switch (k) {
-    case ST_LIVE: {
-        char b[24];
-        format_bitrate(b, sizeof(b), st->bitrate_bps);
-        snprintf(out, cap, "Live \xC2\xB7 %.0f fps \xC2\xB7 %s", st->fps, b);
-        break;
-    }
-    case ST_WAIT: snprintf(out, cap, "Waiting for video\xE2\x80\xA6"); break;
-    case ST_CONNECTING: snprintf(out, cap, "Connecting to %s\xE2\x80\xA6", st->host); break;
-    default: snprintf(out, cap, "Not connected \xC2\xB7 %s", st->status); break;
-    }
+    g2d_text(s, &g2d_font_label, r.x + 26, g2d_text_vc(&g2d_font_label, r.y + r.h / 2), "Menu",
+             p ? 0xFFFFFF : C_INK);
 }
 
+/* The plain touch pad: a quiet dark rounded surface with a hairline edge.
+ * While live it only carries a tiny faint "Touchpad" label; otherwise it
+ * shows the connection state (tap the pad to connect). */
 static void draw_now_playing(const g2d_surf_t *s, const app_state_t *st) {
-    draw_battery_pill(s, true);
-    draw_tile(s, R_TILE, &g2d_icon_tablet_lg);
-    g2d_text_c(s, &g2d_font_title, 160, 158, "Lenovo Y700", C_INK);
-    char line[96];
-    uint32_t dot, col;
-    now_line(st, line, sizeof(line), &dot, &col);
-    status_line(s, 160, 176, dot, line, col, 290);
-
-    char lab[24];
-    snprintf(lab, sizeof(lab), "Mode \xC2\xB7 %s", mode_name(st->mode));
-    button(s, R_MODE, 11, &g2d_icon_sliders, C_ACCENT, lab, NULL, false, UI_ACT_MODE);
+    draw_menu_pill(s);
+    draw_battery_pill(s, false); /* plain battery readout */
+    rect_t r = R_TOUCH;
     stream_state_t k = stream_state(st);
-    if (k == ST_DOWN)
-        button(s, R_PAD, 11, &g2d_icon_refresh, C_ACCENT, "Connect", NULL, true, UI_ACT_RECONNECT);
-    else if (k == ST_CONNECTING)
-        button(s, R_PAD, 11, &g2d_icon_refresh, C_MUTED, "Connecting\xE2\x80\xA6", NULL, false, UI_ACT_NONE);
-    else
-        button(s, R_PAD, 11, &g2d_icon_touchpad, C_ACCENT, "Touchpad", NULL, false, UI_ACT_TOUCHPAD);
+    bool tap = pressed(UI_ACT_RECONNECT);
+    g2d_rrect_aa(s, r.x, r.y, r.x + r.w, r.y + r.h, 14, 0, C_EDGE, 0x2C2F3E, 230);
+    g2d_rrect_aa(s, r.x + 1, r.y + 1, r.x + r.w - 1, r.y + r.h - 1, 13, 0, tap ? 0x1F2130 : 0x171923,
+                 tap ? 0x181A26 : 0x11131B, 255);
+    int cx = r.x + r.w / 2;
+    if (k == ST_LIVE && st->update_progress < 0) {
+        g2d_text_c(s, &g2d_font_small, cx, r.y + r.h - 17, "Touchpad", C_FAINT);
+        return;
+    }
+    char buf[96];
+    uint32_t dot = state_color(k), col = C_SUB;
+    const char *hint = NULL;
+    if (st->update_progress >= 0) {
+        dot = C_ACCENT;
+        col = C_ACCENT_LT;
+        if (st->update_progress >= 100)
+            snprintf(buf, sizeof(buf), "Update installed \xC2\xB7 restart the app");
+        else
+            snprintf(buf, sizeof(buf), "Downloading update \xC2\xB7 %d%%", st->update_progress);
+    } else {
+        switch (k) {
+        case ST_WAIT: snprintf(buf, sizeof(buf), "Waiting for video\xE2\x80\xA6"); break;
+        case ST_CONNECTING: snprintf(buf, sizeof(buf), "Connecting\xE2\x80\xA6"); break;
+        default:
+            snprintf(buf, sizeof(buf), "Not connected");
+            hint = "Tap to connect";
+            break;
+        }
+    }
+    status_line(s, cx, r.y + r.h / 2 - 12, dot, buf, col, r.w - 24);
+    if (hint)
+        g2d_text_c(s, &g2d_font_small, cx, r.y + r.h / 2 + 5, hint, C_MUTED);
+    if (st->offer_update && st->update_progress < 0) {
+        snprintf(buf, sizeof(buf), "Update %s ready \xC2\xB7 tap Menu", st->update_tag);
+        char fit[96];
+        g2d_text_fit(fit, sizeof(fit), &g2d_font_small, buf, r.w - 24);
+        g2d_text_c(s, &g2d_font_small, cx, r.y + r.h - 18, fit, C_ACCENT_LT);
+    }
 }
 
 /* ---- Menu page (companion "Paused" sheet) ---- */
@@ -385,6 +380,32 @@ static void toggle_row(const g2d_surf_t *s, rect_t r, const g2d_icon_t *ic, cons
     float kx = on ? sx + sw - sh / 2.0f : sx + sh / 2.0f;
     g2d_circle_aa(s, kx, sy + sh / 2.0f, sh / 2.0f - 2, on ? 0xFFFFFF : 0xB8BCCA, 255);
     g2d_text_r(s, &g2d_font_body, sx - 8, g2d_text_vc(&g2d_font_body, cy), value, on ? C_ACCENT_LT : C_SUB);
+}
+
+static rect_t seg_rect(int i) {
+    rect_t r = {SEG_X0 + i * SEG_W, R_M_MODE.y + (R_M_MODE.h - SEG_H) / 2, SEG_W, SEG_H};
+    return r;
+}
+
+/* "Video mode" row: label left, a small Fit | Fill | Wide segmented control right. */
+static void mode_row(const g2d_surf_t *s, const app_state_t *st) {
+    rect_t r = R_M_MODE;
+    int cy = r.y + r.h / 2;
+    g2d_icon_c(s, &g2d_icon_sliders_sm, r.x + 9, cy, C_SUB, 255);
+    g2d_text(s, &g2d_font_label, r.x + 22, g2d_text_vc(&g2d_font_label, cy), "Video mode", C_INK);
+    static const ui_video_mode_t order[3] = {UI_MODE_FIT, UI_MODE_FILL, UI_MODE_WIDE};
+    static const int acts[3] = {UI_ACT_MODE_FIT, UI_ACT_MODE_FILL, UI_ACT_MODE_WIDE};
+    rect_t all = {SEG_X0, seg_rect(0).y, 3 * SEG_W, SEG_H};
+    g2d_rrect_aa(s, all.x, all.y, all.x + all.w, all.y + all.h, SEG_H / 2.0f, 0, C_TRACK, C_TRACK, 255);
+    for (int i = 0; i < 3; i++) {
+        rect_t g = seg_rect(i);
+        bool on = st->mode == order[i];
+        if (on || pressed(acts[i]))
+            g2d_rrect_aa(s, g.x + 1, g.y + 1, g.x + g.w - 1, g.y + g.h - 1, (SEG_H - 2) / 2.0f, 0, C_ACCENT_LT,
+                         C_ACCENT, 255);
+        g2d_text_c(s, &g2d_font_small, g.x + g.w / 2, g2d_text_vc(&g2d_font_small, g.y + g.h / 2),
+                   mode_name(order[i]), on ? 0xFFFFFF : C_SUB);
+    }
 }
 
 typedef struct {
@@ -415,18 +436,18 @@ static void menu_bottom(const app_state_t *st, menu_bottom_t *m) {
 static void draw_menu(const g2d_surf_t *s, const app_state_t *st) {
     /* header: "Menu" left, stream status right */
     g2d_text(s, &g2d_font_head, 12, 9, "Menu", C_INK);
-    char hdr[80], fit[80];
     stream_state_t k = stream_state(st);
-    snprintf(hdr, sizeof(hdr), "Lenovo Y700 \xC2\xB7 %s",
-             k == ST_LIVE ? "Live" : k == ST_WAIT ? "Waiting" : k == ST_CONNECTING ? "Connecting" : "Offline");
-    g2d_text_fit(fit, sizeof(fit), &g2d_font_body, hdr, 150);
-    g2d_text_r(s, &g2d_font_body, 308, 15, fit, C_SUB);
+    const char *hdr = k == ST_LIVE ? "Live" : k == ST_WAIT ? "Waiting" : k == ST_CONNECTING ? "Connecting" : "Offline";
+    int hw = g2d_text_w(&g2d_font_body, hdr);
+    g2d_circle_aa(s, 308 - hw - 7, 15 + 7, 3, state_color(k), 255);
+    g2d_text_r(s, &g2d_font_body, 308, 15, hdr, C_SUB);
 
     button(s, R_M_RESUME, 11, &g2d_icon_pad_lg, C_ACCENT, "Resume", NULL, true, UI_ACT_MENU_CLOSE);
     button(s, R_M_RECON, 11, &g2d_icon_refresh, C_ACCENT, st->connected ? "Reconnect" : "Connect",
            "new session", false, UI_ACT_RECONNECT);
     button(s, R_M_DISC, 11, &g2d_icon_signout, C_SUB, "Disconnect", "stop stream", false, UI_ACT_DISCONNECT);
 
+    mode_row(s, st);
     toggle_row(s, R_M_SOUND, &g2d_icon_sound, "Sound", st->sound_on ? "On" : "Off", st->sound_on, UI_ACT_SOUND);
     toggle_row(s, R_M_ABXY, &g2d_icon_joystick, "ABXY layout", st->abxy_xbox ? "Xbox" : "Nintendo", st->abxy_xbox,
                UI_ACT_ABXY);
@@ -473,24 +494,6 @@ static void draw_menu(const g2d_surf_t *s, const app_state_t *st) {
     g2d_text_r(s, &g2d_font_small, 308, 225, ver, C_FAINT);
 }
 
-/* ---- touchpad page ---- */
-static void draw_touchpad(const g2d_surf_t *s) {
-    rect_t surf = {10, 38, 300, 192};
-    g2d_rrect_aa(s, surf.x, surf.y, surf.x + surf.w, surf.y + surf.h, 14, 0, C_EDGE, C_EDGE, 255);
-    g2d_rrect_aa(s, surf.x + 1, surf.y + 1, surf.x + surf.w - 1, surf.y + surf.h - 1, 13, 0, 0x181A25, 0x12141C,
-                 255);
-    g2d_icon_c(s, &g2d_icon_touchpad_lg, 160, 112, C_FAINT, 200);
-    g2d_text_c(s, &g2d_font_title, 160, 140, "Touchpad", C_MUTED);
-    g2d_text_c(s, &g2d_font_body, 160, 160, "Drag to move \xC2\xB7 tap to click", C_FAINT);
-    bool p = pressed(UI_ACT_TOUCHPAD_EXIT);
-    if (p) card_fill(s, R_BACK, 8, C_ACCENT_LT, C_ACCENT_DP);
-    else card(s, R_BACK, 8);
-    g2d_icon_c(s, &g2d_icon_back, R_BACK.x + 13, R_BACK.y + R_BACK.h / 2, p ? 0xFFFFFF : C_ACCENT, 255);
-    g2d_text(s, &g2d_font_label, R_BACK.x + 23, g2d_text_vc(&g2d_font_label, R_BACK.y + R_BACK.h / 2), "Back",
-             p ? 0xFFFFFF : C_INK);
-    draw_battery_pill(s, false);
-}
-
 /* ---- frame cache: re-render only when the content changes ---- */
 typedef struct {
     int page, state, mode, fps, kbps, pct, chg, valid, press, dim;
@@ -503,7 +506,7 @@ static bot_sig_t g_bot_sig;
 static int g_bot_valid = 0;
 
 static bool dim_wanted(const app_state_t *st, u64 now) {
-    return !g_menu && !st->touchpad && stream_state(st) == ST_LIVE && now - g_last_touch_ms >= IDLE_DIM_MS;
+    return !g_menu && stream_state(st) == ST_LIVE && now - g_last_touch_ms >= IDLE_DIM_MS;
 }
 
 static void step_dim(const app_state_t *st, u64 now) {
@@ -526,11 +529,9 @@ static void draw_bottom(const app_state_t *st) {
     power_state_t p = power_get();
     bot_sig_t sig;
     memset(&sig, 0, sizeof(sig));
-    sig.page = st->touchpad ? 2 : g_menu ? 1 : 0;
+    sig.page = g_menu ? 1 : 0;
     sig.state = (int)stream_state(st);
     sig.mode = (int)st->mode;
-    sig.fps = (int)(st->fps + 0.5f);
-    sig.kbps = (int)(st->bitrate_bps / 100000u);
     sig.pct = p.percent;
     sig.chg = p.charging;
     sig.valid = p.valid;
@@ -545,8 +546,9 @@ static void draw_bottom(const app_state_t *st) {
     sig.connected = st->connected;
     strncpy(sig.status, st->status, sizeof(sig.status) - 1);
     strncpy(sig.tag, st->update_tag, sizeof(sig.tag) - 1);
-    if (sig.dim >= DIM_ALPHA && sig.page == 0) {
-        sig.fps = sig.kbps = 0; /* fully dimmed: don't re-render for telemetry */
+    if (sig.page == 0) {
+        sig.status[0] = 0; /* the main page doesn't show the status text */
+        sig.checking = 0;
     }
 
     g2d_surf_t s;
@@ -556,9 +558,7 @@ static void draw_bottom(const app_state_t *st) {
         memcpy(s.fb, g_bot_frame, sizeof(g_bot_frame));
     } else {
         paint_bg(&s, false);
-        if (st->touchpad)
-            draw_touchpad(&s);
-        else if (g_menu)
+        if (g_menu)
             draw_menu(&s, st);
         else
             draw_now_playing(&s, st);
@@ -624,7 +624,7 @@ static void draw_top_idle(const app_state_t *st) {
     g2d_text_fit(line, sizeof(line), &g2d_font_body, st->status, 360);
     g2d_text_c(&s, &g2d_font_body, cx, 176, line, C_SUB);
     if (st->update_available) {
-        snprintf(buf, sizeof(buf), "Update %s available \xC2\xB7 tap the battery on the bottom screen", st->update_tag);
+        snprintf(buf, sizeof(buf), "Update %s available \xC2\xB7 tap Menu on the bottom screen", st->update_tag);
         g2d_text_fit(line, sizeof(line), &g2d_font_body, buf, 360);
         g2d_text_c(&s, &g2d_font_body, cx, 192, line, C_ACCENT_LT);
     }
@@ -657,26 +657,46 @@ void ui_draw(app_state_t *st) {
     draw_bottom(st);
 }
 
+void ui_touch_activity(void) { g_last_touch_ms = osGetTime(); }
+
+void ui_pad_map(touchPosition in, uint16_t *x, uint16_t *y) {
+    int px = (int)in.px - R_TOUCH.x, py = (int)in.py - R_TOUCH.y;
+    if (px < 0) px = 0;
+    if (py < 0) py = 0;
+    if (px > R_TOUCH.w - 1) px = R_TOUCH.w - 1;
+    if (py > R_TOUCH.h - 1) py = R_TOUCH.h - 1;
+    *x = (uint16_t)(px * 319 / (R_TOUCH.w - 1));
+    *y = (uint16_t)(py * 239 / (R_TOUCH.h - 1));
+}
+
 int ui_handle_touch(app_state_t *st, touchPosition touch, bool is_pressed) {
     if (!is_pressed)
         return UI_ACT_NONE;
     u64 now = osGetTime();
     bool was_dim = g_dim > 0.5f || dim_wanted(st, now);
     g_last_touch_ms = now;
-    if (was_dim && !st->touchpad && !g_menu)
-        return UI_ACT_NONE; /* the wake tap only brightens the screen */
+    if (was_dim && !g_menu)
+        return UI_ACT_NONE; /* the wake tap only brightens the screen - nothing reaches the tablet */
 
     int x = touch.px, y = touch.py;
     int act = UI_ACT_NONE;
 
-    if (st->touchpad) {
-        rect_t back = {0, 0, R_BACK.x + R_BACK.w + 10, R_BACK.y + R_BACK.h + 10};
-        if (in_rect(back, x, y))
-            act = UI_ACT_TOUCHPAD_EXIT;
-    } else if (g_menu) {
+    if (g_menu) {
         if (in_rect(R_M_RESUME, x, y)) act = UI_ACT_MENU_CLOSE;
         else if (in_rect(R_M_RECON, x, y)) act = UI_ACT_RECONNECT;
         else if (in_rect(R_M_DISC, x, y)) act = UI_ACT_DISCONNECT;
+        else if (in_rect(R_M_MODE, x, y)) {
+            if (x >= SEG_X0 - 6) {
+                int i = (x - SEG_X0) / SEG_W;
+                if (i < 0) i = 0;
+                if (i > 2) i = 2;
+                act = i == 0 ? UI_ACT_MODE_FIT : i == 1 ? UI_ACT_MODE_FILL : UI_ACT_MODE_WIDE;
+            } else {
+                /* tapping the label cycles Fit -> Fill -> Wide */
+                act = st->mode == UI_MODE_FIT ? UI_ACT_MODE_FILL
+                      : st->mode == UI_MODE_FILL ? UI_ACT_MODE_WIDE : UI_ACT_MODE_FIT;
+            }
+        }
         else if (in_rect(R_M_SOUND, x, y)) act = UI_ACT_SOUND;
         else if (in_rect(R_M_ABXY, x, y)) act = UI_ACT_ABXY;
         else if (in_rect(R_M_TRIG, x, y)) act = UI_ACT_TRIGGERS;
@@ -693,18 +713,89 @@ int ui_handle_touch(app_state_t *st, touchPosition touch, bool is_pressed) {
             act == UI_ACT_INSTALL_UPDATE)
             g_menu = false;
     } else {
-        power_state_t p = power_get();
-        rect_t br = battery_rect(&p);
-        rect_t bhit = {br.x - 10, 0, 320 - (br.x - 10), br.y + br.h + 10};
+        /* Menu pill hit area: generous, but strictly above the touch pad */
+        rect_t mhit = {0, 0, R_MENU.x + R_MENU.w + 12, R_TOUCH.y};
         stream_state_t k = stream_state(st);
-        if (in_rect(bhit, x, y)) act = UI_ACT_MENU;
-        else if (in_rect(R_MODE, x, y)) act = UI_ACT_MODE;
-        else if (in_rect(R_PAD, x, y))
-            act = k == ST_DOWN ? UI_ACT_RECONNECT : k == ST_CONNECTING ? UI_ACT_NONE : UI_ACT_TOUCHPAD;
+        if (in_rect(mhit, x, y)) act = UI_ACT_MENU;
+        else if (in_rect(R_TOUCH, x, y))
+            act = k == ST_DOWN ? UI_ACT_RECONNECT : k == ST_CONNECTING ? UI_ACT_NONE : UI_ACT_PAD;
     }
-    if (act != UI_ACT_NONE) {
+    if (act != UI_ACT_NONE && act != UI_ACT_PAD) {
         g_press_action = act;
         g_press_frames = 8;
     }
     return act;
+}
+
+/* ---- LIVE pill over the top-screen video ----
+ * Rendered once with gfx2d onto black and onto white; the difference gives
+ * per-pixel coverage, the black render is the premultiplied colour. Each
+ * video frame then gets it alpha-blended into the RGB565 framebuffer. */
+#define BADGE_MAX_W 64
+#define BADGE_H 16
+#define BADGE_X 8
+#define BADGE_Y 8
+static u8 g_badge_a[BADGE_MAX_W * BADGE_H];    /* coverage 0..255 */
+static u8 g_badge_c[BADGE_MAX_W * BADGE_H][3]; /* premultiplied r,g,b 0..255 */
+static int g_badge_w = 0;
+
+static void badge_render(u8 *buf, int w, uint32_t bg) {
+    g2d_surf_t t = {buf, w, BADGE_H};
+    g2d_rect(&t, 0, 0, w, BADGE_H, bg);
+    g2d_rrect_aa(&t, 0, 0, w, BADGE_H, BADGE_H / 2.0f, 0, 0x0E1016, 0x0E1016, 165);
+    g2d_rrect_aa(&t, 0, 0, w, BADGE_H, BADGE_H / 2.0f, 1.0f, 0xFFFFFF, 0xFFFFFF, 28);
+    g2d_circle_aa(&t, 9.5f, BADGE_H / 2.0f, 3.0f, 0x5EEAB0, 255); /* mint dot */
+    g2d_text(&t, &g2d_font_small, 17, g2d_text_vc(&g2d_font_small, BADGE_H / 2), "LIVE", 0xF2F3F7);
+}
+
+static void badge_build(void) {
+    static u8 k[BADGE_MAX_W * BADGE_H * 3], wbuf[BADGE_MAX_W * BADGE_H * 3];
+    int w = 17 + g2d_text_w(&g2d_font_small, "LIVE") + 8;
+    if (w > BADGE_MAX_W) w = BADGE_MAX_W;
+    badge_render(k, w, 0x000000);
+    badge_render(wbuf, w, 0xFFFFFF);
+    /* g2d surfaces are column-major, y flipped: idx = (x*h + (h-1-y))*3, bytes b,g,r */
+    for (int x = 0; x < w; x++)
+        for (int y = 0; y < BADGE_H; y++) {
+            int i = (x * BADGE_H + (BADGE_H - 1 - y)) * 3;
+            int d = ((wbuf[i] - k[i]) + (wbuf[i + 1] - k[i + 1]) + (wbuf[i + 2] - k[i + 2])) / 3;
+            int a = 255 - d;
+            if (a < 0) a = 0;
+            if (a > 255) a = 255;
+            g_badge_a[y * BADGE_MAX_W + x] = (u8)a;
+            g_badge_c[y * BADGE_MAX_W + x][0] = k[i + 2];
+            g_badge_c[y * BADGE_MAX_W + x][1] = k[i + 1];
+            g_badge_c[y * BADGE_MAX_W + x][2] = k[i];
+        }
+    g_badge_w = w;
+}
+
+void ui_live_badge_rgb565(u16 *fb, int fbw, int fbh) {
+    if (!fb || fbw != 240)
+        return;
+    if (!g_badge_w)
+        badge_build();
+    int sx = fbh >= 800 ? 2 : 1; /* wide mode: pixels are half as wide - double each column */
+    for (int bx = 0; bx < g_badge_w; bx++)
+        for (int k = 0; k < sx; k++) {
+            int x = BADGE_X * sx + bx * sx + k;
+            if (x >= fbh) continue;
+            u16 *col = fb + (size_t)x * fbw;
+            for (int by = 0; by < BADGE_H; by++) {
+                int a = g_badge_a[by * BADGE_MAX_W + bx];
+                if (!a) continue;
+                u16 *p = col + (fbw - 1 - (BADGE_Y + by));
+                u16 v = *p;
+                int r = ((v >> 11) & 31) * 255 / 31, g = ((v >> 5) & 63) * 255 / 63, b = (v & 31) * 255 / 31;
+                int ia = 255 - a;
+                const u8 *c = g_badge_c[by * BADGE_MAX_W + bx];
+                r = c[0] + r * ia / 255;
+                g = c[1] + g * ia / 255;
+                b = c[2] + b * ia / 255;
+                if (r > 255) r = 255;
+                if (g > 255) g = 255;
+                if (b > 255) b = 255;
+                *p = (u16)(((r * 31 / 255) << 11) | ((g * 63 / 255) << 5) | (b * 31 / 255));
+            }
+        }
 }

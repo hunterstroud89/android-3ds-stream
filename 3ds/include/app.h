@@ -19,7 +19,7 @@ typedef struct {
     uint16_t port;
     ui_video_mode_t mode;
     bool sound_on;
-    bool touchpad;
+    bool touchpad;      /* a finger that started on the touch pad is driving the tablet (runtime only) */
     bool abxy_xbox;
     bool swap_triggers; /* L/R act as L2/R2 triggers, ZL/ZR as L1/R1 bumpers (default on) */
     bool connected;
@@ -57,6 +57,8 @@ Result net_send_packet(uint16_t type, const void *payload, uint32_t length);
 /* Drain everything the socket has (bounded); call once per frame. */
 int net_pump(void);
 void net_rcvbuf_info(int *set_rc, int *value); /* SO_RCVBUF setsockopt rc + read-back */
+/* receive-thread stats: peak ring fill (bytes), ring-full waits, New 3DS core 2 used */
+void net_rx_info(u32 *peak, u32 *full_waits, int *core2);
 int net_poll_packet(uint16_t *type, uint8_t *payload, uint32_t cap, uint32_t *out_len);
 
 /* video.c */
@@ -89,20 +91,28 @@ bool video_parse_sps(const uint8_t *nal, size_t len, uint32_t *w, uint32_t *h);
 void ui_init(void);
 void ui_draw(app_state_t *st);
 int ui_handle_touch(app_state_t *st, touchPosition touch, bool pressed);
-/* Menu page state (opened only by tapping the battery pill - touch only) */
+/* Touch pad: map a bottom-screen touch inside the pad to 0..319 x 0..239 (clamped). */
+void ui_pad_map(touchPosition in, uint16_t *x, uint16_t *y);
+/* Call every frame a finger is down (keeps the idle dim away while dragging). */
+void ui_touch_activity(void);
+/* Small translucent "LIVE" pill in the top-left of the top screen, composited
+ * onto the RGB565 video framebuffer (fbw = 240, fbh = 400 or 800 wide). */
+void ui_live_badge_rgb565(u16 *fb, int fbw, int fbh);
+/* Menu page state (opened only by tapping the top-left Menu pill - touch only) */
 bool ui_menu_is_open(void);
 void ui_menu_set(bool open);
 /* Returns UI action codes */
 enum {
     UI_ACT_NONE = 0,
-    UI_ACT_MODE,
+    UI_ACT_MODE_FIT,      /* menu: Video mode segments */
+    UI_ACT_MODE_FILL,
+    UI_ACT_MODE_WIDE,
     UI_ACT_SOUND,
-    UI_ACT_TOUCHPAD,      /* enter full-screen touchpad */
-    UI_ACT_TOUCHPAD_EXIT, /* Back pill in touchpad mode */
+    UI_ACT_PAD,           /* finger went down on the touch pad: drive the tablet */
     UI_ACT_ABXY,
     UI_ACT_RECONNECT,
     UI_ACT_DISCONNECT,
-    UI_ACT_MENU,          /* battery pill tapped */
+    UI_ACT_MENU,          /* Menu pill tapped */
     UI_ACT_MENU_CLOSE,    /* Resume (menu) */
     UI_ACT_TRIGGERS,      /* L/R <-> ZL/ZR toggle (menu) */
     UI_ACT_EXIT,

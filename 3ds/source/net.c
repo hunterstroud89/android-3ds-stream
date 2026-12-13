@@ -16,8 +16,17 @@
 static u32 *SOC_buffer = NULL;
 static int g_sock = -1;
 static bool g_soc_owned = false;
-static uint8_t g_rx[A3DS_HEADER_SIZE + 65536];
-static uint32_t g_rx_len = 0;
+/* Receive ring: big enough for header + the largest packet we accept (256 KB,
+ * same as g_payload in main.c) so a large IDR can never trigger an overflow wipe. */
+#define RX_MAX_PAYLOAD (256 * 1024)
+#define RX_CHUNK       16384
+#define RX_PUMP_LOOPS  64
+static uint8_t g_rx[A3DS_HEADER_SIZE + RX_MAX_PAYLOAD];
+static uint32_t g_rx_off = 0; /* start of unread data */
+static uint32_t g_rx_len = 0; /* end of valid data */
+static uint32_t g_rx_skip = 0; /* bytes of an oversized packet still to discard */
+static bool g_rx_eof = false;
+static int g_rcvbuf_rc = 0, g_rcvbuf_val = 0;
 
 Result net_init(void) {
     if (SOC_buffer)
@@ -111,8 +120,23 @@ Result net_connect(const char *host, uint16_t port) {
             return -5; /* refused / unreachable */
         }
     }
-    g_rx_len = 0;
+    g_rx_off = g_rx_len = g_rx_skip = 0;
+    g_rx_eof = false;
+
+    /* Bigger kernel receive buffer so Wi-Fi bursts / keyframes queue up in soc
+     * instead of stalling the sender (soc buffer itself is 1 MB, see net_init). */
+    int want = 65536;
+    g_rcvbuf_rc = setsockopt(g_sock, SOL_SOCKET, SO_RCVBUF, &want, sizeof(want));
+    socklen_t sl = sizeof(g_rcvbuf_val);
+    g_rcvbuf_val = 0;
+    if (getsockopt(g_sock, SOL_SOCKET, SO_RCVBUF, &g_rcvbuf_val, &sl) != 0)
+        g_rcvbuf_val = -1;
     return 0;
+}
+
+void net_rcvbuf_info(int *set_rc, int *value) {
+    if (set_rc) *set_rc = g_rcvbuf_rc;
+    if (value) *value = g_rcvbuf_val;
 }
 
 void net_disconnect(void) {
@@ -120,7 +144,8 @@ void net_disconnect(void) {
         close(g_sock);
         g_sock = -1;
     }
-    g_rx_len = 0;
+    g_rx_off = g_rx_len = g_rx_skip = 0;
+    g_rx_eof = false;
 }
 
 bool net_is_connected(void) {
@@ -184,50 +209,92 @@ void net_log(const char *fmt, ...) {
     net_send_packet(A3DS_PKT_LOG, buf, (uint32_t)n);
 }
 
+/* Drain the socket into g_rx until EAGAIN / buffer full (bounded). The old code
+ * read ONE 4 KB chunk per vblank, which capped throughput near the stream's own
+ * bitrate and let keyframes back up. */
+int net_pump(void) {
+    if (g_sock < 0)
+        return -1;
+    if (g_rx_off == g_rx_len)
+        g_rx_off = g_rx_len = 0;
+    for (int loops = 0; loops < RX_PUMP_LOOPS && !g_rx_eof; loops++) {
+        if (g_rx_off > 0 && sizeof(g_rx) - g_rx_len < RX_CHUNK) {
+            memmove(g_rx, g_rx + g_rx_off, g_rx_len - g_rx_off); /* compact */
+            g_rx_len -= g_rx_off;
+            g_rx_off = 0;
+        }
+        uint32_t space = (uint32_t)sizeof(g_rx) - g_rx_len;
+        if (space == 0)
+            break; /* full: caller must consume packets first */
+        uint32_t want = space < RX_CHUNK ? space : RX_CHUNK;
+        ssize_t n = recv(g_sock, g_rx + g_rx_len, want, 0);
+        if (n > 0) {
+            g_rx_len += (uint32_t)n;
+            if (g_rx_skip) {
+                uint32_t d = g_rx_len - g_rx_off;
+                if (d > g_rx_skip)
+                    d = g_rx_skip;
+                g_rx_off += d;
+                g_rx_skip -= d;
+            }
+            continue;
+        }
+        if (n == 0) {
+            g_rx_eof = true;
+            break;
+        }
+        if (errno == EAGAIN || errno == EWOULDBLOCK)
+            break;
+        g_rx_eof = true; /* hard error */
+        break;
+    }
+    return 0;
+}
+
+/* Parses one buffered packet; only touches the socket when no full packet is
+ * buffered. Returns 1 packet, 0 none yet, -1 disconnected (after buffered data
+ * has been consumed). */
 int net_poll_packet(uint16_t *type, uint8_t *payload, uint32_t cap, uint32_t *out_len) {
     if (g_sock < 0)
         return 0;
 
-    uint8_t tmp[4096];
-    ssize_t n = recv(g_sock, tmp, sizeof(tmp), 0);
-    if (n > 0) {
-        if (g_rx_len + (uint32_t)n > sizeof(g_rx))
-            g_rx_len = 0; /* overflow reset */
-        if (g_rx_len + (uint32_t)n <= sizeof(g_rx)) {
-            memcpy(g_rx + g_rx_len, tmp, (size_t)n);
-            g_rx_len += (uint32_t)n;
+    for (int attempt = 0; attempt < 2; attempt++) {
+        while (g_rx_len - g_rx_off >= A3DS_HEADER_SIZE) {
+            a3ds_header_t hdr;
+            if (!a3ds_unpack_header(g_rx + g_rx_off, &hdr)) {
+                g_rx_off++; /* resync one byte at a time */
+                continue;
+            }
+            uint32_t need = A3DS_HEADER_SIZE + hdr.length;
+            if (hdr.length > cap || hdr.length > RX_MAX_PAYLOAD) {
+                /* too big to ever buffer: discard it as it streams in */
+                uint32_t have = g_rx_len - g_rx_off;
+                if (have >= need) {
+                    g_rx_off += need;
+                } else {
+                    g_rx_off = g_rx_len;
+                    g_rx_skip = need - have;
+                }
+                continue;
+            }
+            if (g_rx_len - g_rx_off < need)
+                break; /* incomplete: need more bytes */
+            *type = hdr.type;
+            *out_len = hdr.length;
+            if (hdr.length)
+                memcpy(payload, g_rx + g_rx_off + A3DS_HEADER_SIZE, hdr.length);
+            g_rx_off += need;
+            return 1;
         }
-    } else if (n == 0) {
+        if (attempt == 0) {
+            if (g_rx_eof)
+                break;
+            net_pump();
+        }
+    }
+    if (g_rx_eof) {
         net_disconnect();
         return -1;
-    } else if (errno != EAGAIN && errno != EWOULDBLOCK) {
-        net_disconnect();
-        return -1;
     }
-
-    if (g_rx_len < A3DS_HEADER_SIZE)
-        return 0;
-
-    a3ds_header_t hdr;
-    if (!a3ds_unpack_header(g_rx, &hdr)) {
-        /* resync */
-        memmove(g_rx, g_rx + 1, g_rx_len - 1);
-        g_rx_len--;
-        return 0;
-    }
-    uint32_t need = A3DS_HEADER_SIZE + hdr.length;
-    if (g_rx_len < need)
-        return 0;
-    if (hdr.length > cap) {
-        memmove(g_rx, g_rx + need, g_rx_len - need);
-        g_rx_len -= need;
-        return 0;
-    }
-    *type = hdr.type;
-    *out_len = hdr.length;
-    if (hdr.length)
-        memcpy(payload, g_rx + A3DS_HEADER_SIZE, hdr.length);
-    memmove(g_rx, g_rx + need, g_rx_len - need);
-    g_rx_len -= need;
-    return 1;
+    return 0;
 }

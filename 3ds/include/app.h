@@ -32,6 +32,7 @@ typedef struct {
     char update_url[256];
     int update_progress; /* 0-100, -1 idle */
     bool offer_update;
+    bool checking_update; /* background update check in flight */
     bool quit;
 } app_state_t;
 
@@ -52,6 +53,9 @@ bool net_is_connected(void);
 void net_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 Result net_send_packet(uint16_t type, const void *payload, uint32_t length);
 /* Non-blocking poll; returns 1 if a full packet was read into type/payload. */
+/* Drain everything the socket has (bounded); call once per frame. */
+int net_pump(void);
+void net_rcvbuf_info(int *set_rc, int *value); /* SO_RCVBUF setsockopt rc + read-back */
 int net_poll_packet(uint16_t *type, uint8_t *payload, uint32_t cap, uint32_t *out_len);
 
 /* video.c */
@@ -70,6 +74,9 @@ Result audio_init(void);
 void audio_exit(void);
 void audio_set_enabled(bool on);
 void audio_feed_pcm(const int16_t *samples, uint32_t nbytes);
+bool audio_is_ready(void);
+Result audio_init_result(void);   /* exact ndspInit()/init rc from audio_init() */
+bool audio_dspfirm_present(void); /* sdmc:/3ds/dspfirm.cdc exists */
 
 /* input.c */
 void input_poll_and_send(app_state_t *st);
@@ -97,7 +104,9 @@ enum {
     UI_ACT_DISCONNECT,
     UI_ACT_MENU,          /* battery pill tapped */
     UI_ACT_EXIT,
-    UI_ACT_INSTALL_UPDATE
+    UI_ACT_INSTALL_UPDATE,
+    UI_ACT_UPDATE,         /* "Check for Updates" (menu) */
+    UI_ACT_DISMISS_UPDATE  /* "Later" (menu) */
 };
 
 /* updater.c — uses shared soc; libcurl + mbedTLS */

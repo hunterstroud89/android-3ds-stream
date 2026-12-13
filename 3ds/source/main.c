@@ -14,6 +14,9 @@ static bool g_curl_ok = false;
 static bool g_soc_ok = false;
 extern bool g_irrst_ok;
 static uint8_t g_payload[256 * 1024];
+#define NET_MAX_VIDEO_PER_VBLANK 3
+#define NET_BUDGET_MS 12
+static bool g_sound_cfg = true;
 
 static void apply_telemetry(app_state_t *st, const uint8_t *p, uint32_t len) {
     if (len < 18)
@@ -26,6 +29,16 @@ static void apply_telemetry(app_state_t *st, const uint8_t *p, uint32_t len) {
 }
 
 static void present(app_state_t *st);
+
+/* Tell the NUC journal whether tablet audio can work on this 3DS. */
+static void log_audio_status(void) {
+    bool fw = audio_dspfirm_present();
+    if (audio_is_ready())
+        net_log("audio_init=OK ndsp=ready dspfirm=%s sound_on=%d", fw ? "present" : "absent", (int)g_sound_cfg);
+    else
+        net_log("audio_init=FAILED rc=0x%08lX dspfirm=%s (%s)", (unsigned long)audio_init_result(),
+                fw ? "present" : "MISSING /3ds/dspfirm.cdc", fw ? "ndspInit failed" : "dump DSP firmware with DSP1");
+}
 
 static void do_reconnect(app_state_t *st) {
     net_disconnect();
@@ -42,6 +55,12 @@ static void do_reconnect(app_state_t *st) {
         net_log("hello v%s mode=%d sound=%d touchpad=%d", APP_VERSION, (int)st->mode, (int)st->sound_on,
                 (int)st->touchpad);
         video_log_state();
+        log_audio_status();
+        {
+            int rrc = 0, rv = 0;
+            net_rcvbuf_info(&rrc, &rv);
+            net_log("net rcvbuf set_rc=%d value=%d rx=256K soc=1M", rrc, rv);
+        }
         uint8_t ctrl[8] = {0};
         ctrl[0] = A3DS_CTRL_SET_MODE;
         ctrl[1] = (uint8_t)st->mode;
@@ -52,37 +71,78 @@ static void do_reconnect(app_state_t *st) {
 }
 
 /*
- * Launch-time update check: runs once at startup against GitHub Releases.
- * Fails gracefully when offline or already on latest. If a newer tag exists,
- * offers Install on the bottom screen before/while streaming.
+ * Update check: runs on a background thread so it never blocks connecting,
+ * video or input. Started once automatically after the first connect and on
+ * demand from the quick menu ("Check for Updates").
  */
-static void launch_update_check(app_state_t *st) {
-    snprintf(st->status, sizeof(st->status), "checking updates...");
-    ui_draw(st);
-    gfxFlushBuffers();
-    gfxSwapBuffers();
-    gspWaitForVBlank();
+static volatile int g_upd_state = 0; /* 0 idle, 1 running, 2 finished */
+static update_info_t g_upd_info;
+static Result g_upd_rc = 0;
+static Thread g_upd_thread = NULL;
+static bool g_upd_manual = false;
 
-    update_info_t info;
-    Result r = updater_check(&info);
-    if (R_FAILED(r) || !info.ok) {
-        snprintf(st->status, sizeof(st->status),
-                 info.error[0] ? info.error : "update check skipped");
-        st->offer_update = false;
+static void update_thread(void *arg) {
+    (void)arg;
+    g_upd_rc = updater_check(&g_upd_info);
+    g_upd_state = 2;
+}
+
+static void start_update_check(app_state_t *st, bool manual) {
+    if (!g_soc_ok || !g_curl_ok) {
+        if (manual)
+            snprintf(st->status, sizeof(st->status), "no network (update check skipped)");
         return;
     }
+    if (g_upd_state == 1)
+        return; /* already running */
+    if (g_upd_thread) {
+        threadJoin(g_upd_thread, U64_MAX);
+        threadFree(g_upd_thread);
+        g_upd_thread = NULL;
+    }
+    g_upd_manual = manual;
+    g_upd_state = 1;
+    st->checking_update = true;
+    if (manual)
+        snprintf(st->status, sizeof(st->status), "checking updates...");
+    s32 prio = 0x30;
+    svcGetThreadPriority(&prio, CUR_THREAD_HANDLE);
+    /* lower priority than the UI thread; big stack for mbedTLS */
+    g_upd_thread = threadCreate(update_thread, NULL, 128 * 1024, prio + 1, -2, false);
+    if (!g_upd_thread) {
+        g_upd_state = 0;
+        st->checking_update = false;
+        if (manual)
+            snprintf(st->status, sizeof(st->status), "update check failed to start");
+    }
+}
 
-    if (!info.newer) {
-        snprintf(st->status, sizeof(st->status), "up to date (%s)", info.tag);
-        st->offer_update = false;
+static void poll_update_check(app_state_t *st) {
+    if (g_upd_state != 2)
+        return;
+    g_upd_state = 0;
+    st->checking_update = false;
+    if (g_upd_thread) {
+        threadJoin(g_upd_thread, U64_MAX);
+        threadFree(g_upd_thread);
+        g_upd_thread = NULL;
+    }
+    const update_info_t *info = &g_upd_info;
+    if (R_FAILED(g_upd_rc) || !info->ok) {
+        if (g_upd_manual)
+            snprintf(st->status, sizeof(st->status), "%s", info->error[0] ? info->error : "update check failed");
         return;
     }
-
+    if (!info->newer) {
+        if (g_upd_manual)
+            snprintf(st->status, sizeof(st->status), "up to date (%s)", info->tag);
+        return;
+    }
     st->update_available = true;
     st->offer_update = true;
-    strncpy(st->update_tag, info.tag, sizeof(st->update_tag) - 1);
-    strncpy(st->update_url, info.cia_url, sizeof(st->update_url) - 1);
-    snprintf(st->status, sizeof(st->status), "update %s available", info.tag);
+    strncpy(st->update_tag, info->tag, sizeof(st->update_tag) - 1);
+    strncpy(st->update_url, info->cia_url, sizeof(st->update_url) - 1);
+    snprintf(st->status, sizeof(st->status), "update %s available", info->tag);
 }
 
 static void do_install_update(app_state_t *st) {
@@ -199,22 +259,22 @@ int main(int argc, char **argv) {
     r = audio_init();
     if (R_FAILED(r))
         ui_log("no audio: dspfirm.cdc? (%08lX)", (unsigned long)r);
+    g_sound_cfg = st.sound_on;
     audio_set_enabled(st.sound_on);
     video_set_mode(st.mode);
 
     snprintf(st.status, sizeof(st.status), "ready");
     present(&st);
 
-    /* 3. Update check on launch (needs net + curl); non-fatal. */
-    if (g_soc_ok && g_curl_ok)
-        launch_update_check(&st);
-    else
-        snprintf(st.status, sizeof(st.status), "no network (update check skipped)");
-    present(&st);
-
-    /* 4. Connect to NUC bridge (non-fatal if offline) */
+    /* 3. Connect to the NUC bridge immediately (non-fatal if offline). The
+     * update check no longer runs first - it goes on a background thread below. */
     if (g_soc_ok)
         do_reconnect(&st);
+    else
+        snprintf(st.status, sizeof(st.status), "no network");
+
+    /* 4. Background update check (non-blocking; result shows up in the menu). */
+    start_update_check(&st, false);
 
     bool touch_was = false;
     bool tp_hold = false; /* finger that tapped "Touchpad" must lift before it drives the tablet */
@@ -247,6 +307,7 @@ int main(int argc, char **argv) {
                 break;
             case UI_ACT_SOUND:
                 st.sound_on = !st.sound_on;
+                g_sound_cfg = st.sound_on;
                 audio_set_enabled(st.sound_on);
                 config_save(&st);
                 break;
@@ -280,6 +341,13 @@ int main(int argc, char **argv) {
             case UI_ACT_INSTALL_UPDATE:
                 do_install_update(&st);
                 break;
+            case UI_ACT_UPDATE:
+                start_update_check(&st, true);
+                break;
+            case UI_ACT_DISMISS_UPDATE:
+                st.offer_update = false;
+                st.update_available = false;
+                break;
             case UI_ACT_EXIT:
                 st.quit = true;
                 break;
@@ -296,11 +364,19 @@ int main(int argc, char **argv) {
             st.connected = true;
             uint16_t type = 0;
             uint32_t len = 0;
-            int n;
+            int n = 0;
+            /* Pull everything the socket has into the receive buffer, then decode
+             * at most NET_MAX_VIDEO_PER_VBLANK video NALs / NET_BUDGET_MS per
+             * vblank so a burst can't starve input polling and the UI. The rest
+             * stays buffered for the next vblank. */
+            net_pump();
+            int video_n = 0;
+            u64 t0 = osGetTime();
             while ((n = net_poll_packet(&type, g_payload, sizeof(g_payload), &len)) > 0) {
                 switch (type) {
                 case A3DS_PKT_VIDEO:
                     video_feed_nal(g_payload, len);
+                    video_n++;
                     break;
                 case A3DS_PKT_AUDIO:
                     audio_feed_pcm((const int16_t *)g_payload, len);
@@ -311,6 +387,8 @@ int main(int argc, char **argv) {
                 default:
                     break;
                 }
+                if (video_n >= NET_MAX_VIDEO_PER_VBLANK || osGetTime() - t0 >= NET_BUDGET_MS)
+                    break;
             }
             if (n < 0) {
                 video_reset();
@@ -329,6 +407,7 @@ int main(int argc, char **argv) {
             st.connected = false;
         }
 
+        poll_update_check(&st);
         video_present();
         video_stats_tick();
         ui_draw(&st);
@@ -339,6 +418,12 @@ int main(int argc, char **argv) {
     }
 
     config_save(&st);
+    if (g_upd_thread) {
+        /* give an in-flight check a moment; process exit reaps it anyway */
+        if (threadJoin(g_upd_thread, 1500000000ULL) == 0)
+            threadFree(g_upd_thread);
+        g_upd_thread = NULL;
+    }
     audio_exit();
     video_exit();
     net_exit();

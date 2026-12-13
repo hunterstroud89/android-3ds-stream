@@ -27,7 +27,9 @@ from .y700_client import Y700Client, parse_sps_size, wake_messages
 
 log = logging.getLogger("a3ds.server")
 
-MAX_PENDING_OUT = 192 * 1024  # drop video beyond this (slow Wi-Fi) until next keyframe
+MAX_PENDING_OUT = 256 * 1024  # drop video beyond this (slow Wi-Fi) until next keyframe
+BACKLOG_LOG_MIN = 48 * 1024   # log write-buffer size when it grows past this
+BACKLOG_LOG_EVERY = 2.0       # ... at most this often (seconds)
 
 
 def nal_type(nal: bytes) -> int:
@@ -96,6 +98,10 @@ class ClientSession:
         self._synced = False  # tablet video: waiting for first IDR
         self._pad_ready = False
         self._tasks: list = []
+        self._dropped = 0          # video NALs skipped while waiting for a keyframe
+        self._need_key_events = 0
+        self._last_backlog_log = 0.0
+        self._max_idr = 0
 
     async def send_packet(self, ptype: int, payload: bytes = b"", flags: int = 0) -> None:
         if self._closed:
@@ -108,7 +114,7 @@ class ClientSession:
     async def run(self) -> None:
         peer = self.writer.get_extra_info("peername")
         log.info("3DS client connected: %s", peer)
-        await self.send_packet(PacketType.HELLO, b"a3ds-bridge/0.1.5")
+        await self.send_packet(PacketType.HELLO, b"a3ds-bridge/0.1.7")
         await self.transcoder.start(self.mode)
 
         self.y700 = Y700Client(self.cfg.y700_ws, self.cfg.y700_serial)
@@ -253,13 +259,30 @@ class ClientSession:
                             return
                         t = nal_type(nal)
                         pending = self.writer.transport.get_write_buffer_size()
-                        if pending > MAX_PENDING_OUT:
+                        now = time.monotonic()
+                        if pending >= BACKLOG_LOG_MIN and now - self._last_backlog_log >= BACKLOG_LOG_EVERY:
+                            self._last_backlog_log = now
+                            log.info("3DS backlog: write buffer %d KB (limit %d KB, dropped %d)",
+                                     pending // 1024, MAX_PENDING_OUT // 1024, self._dropped)
+                        if t == 5 and len(nal) > self._max_idr:
+                            self._max_idr = len(nal)
+                            log.info("IDR size %d bytes (max so far)", len(nal))
+                        if pending > MAX_PENDING_OUT and not self._need_key:
+                            # 3DS is not draining fast enough: skip to the next keyframe
                             self._need_key = True
+                            self._need_key_events += 1
+                            log.warning("write buffer %d KB > %d KB: dropping video until next "
+                                        "keyframe (event #%d)", pending // 1024,
+                                        MAX_PENDING_OUT // 1024, self._need_key_events)
                         if self._need_key:
                             if t in (7, 8, 5):
                                 if t == 7 and pending <= MAX_PENDING_OUT // 2:
                                     self._need_key = False
+                                    log.info("backlog cleared (%d KB): resuming at keyframe, "
+                                             "%d NALs dropped", pending // 1024, self._dropped)
+                                    self._dropped = 0
                             else:
+                                self._dropped += 1
                                 continue
                         await self.send_packet(PacketType.VIDEO, nal)
                         if t in (1, 5):
@@ -363,6 +386,7 @@ class ClientSession:
                 if arg0 != self.mode:
                     self.mode = arg0 if arg0 in (0, 1, 2) else 0
                     self._need_key = True
+                    log.info("video mode -> %d: waiting for keyframe", self.mode)
                     await self.transcoder.start(self.mode)
                     self._synced = False  # new ffmpeg needs an IDR to start
                     self._spawn(self._keyframe_watchdog(0.6))

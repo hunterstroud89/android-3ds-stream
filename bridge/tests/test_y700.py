@@ -60,3 +60,11 @@ def test_parse_sps_size_real_tablet_config():
     dims = parse_sps_size(cfg)
     assert dims is not None and dims[0] > 0 and dims[1] > 0, dims
     print("sps dims", dims)
+
+
+def test_ffmpeg_rate_control_compact_keyframes():
+    cfg = BridgeConfig()
+    cmd = build_ffmpeg_cmd(cfg, 400, 240, 0)
+    assert cmd[cmd.index("-g") + 1] == "60"          # 2 s GOP at 30 fps
+    assert cmd[cmd.index("-bufsize") + 1] == "500k"  # ~0.33 s VBV -> IDR < 64 KB
+    assert cmd[cmd.index("-maxrate") + 1] == cfg.bitrate == "1500k"

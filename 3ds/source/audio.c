@@ -1,5 +1,6 @@
 #include "app.h"
 
+#include <stdio.h>
 #include <string.h>
 
 #define AUDIO_CHANNELS   2
@@ -12,14 +13,32 @@ static bool g_enabled = true;
 static ndspWaveBuf g_wavebufs[AUDIO_NUM_BUFS];
 static s16 *g_audio_data[AUDIO_NUM_BUFS];
 static int g_next = 0;
+static Result g_init_rc = -99; /* -99 = audio_init() never ran */
+
+bool audio_is_ready(void) { return g_inited; }
+Result audio_init_result(void) { return g_init_rc; }
+
+bool audio_dspfirm_present(void) {
+    FILE *f = fopen("sdmc:/3ds/dspfirm.cdc", "rb");
+    if (!f)
+        return false;
+    fclose(f);
+    return true;
+}
+
+static Result audio_init_inner(void);
 
 Result audio_init(void) {
     if (g_inited)
         return 0;
+    g_init_rc = audio_init_inner();
+    return g_init_rc;
+}
 
+static Result audio_init_inner(void) {
     Result ret = ndspInit();
     if (R_FAILED(ret))
-        return ret;
+        return ret; /* typically missing /3ds/dspfirm.cdc */
 
     ndspSetOutputMode(NDSP_OUTPUT_STEREO);
     ndspChnReset(0);
@@ -32,8 +51,14 @@ Result audio_init(void) {
 
     for (int i = 0; i < AUDIO_NUM_BUFS; i++) {
         g_audio_data[i] = (s16 *)linearAlloc(AUDIO_BUF_BYTES);
-        if (!g_audio_data[i])
+        if (!g_audio_data[i]) {
+            for (int j = 0; j < i; j++) {
+                linearFree(g_audio_data[j]);
+                g_audio_data[j] = NULL;
+            }
+            ndspExit();
             return -1;
+        }
         memset(g_audio_data[i], 0, AUDIO_BUF_BYTES);
         memset(&g_wavebufs[i], 0, sizeof(ndspWaveBuf));
         g_wavebufs[i].data_vaddr = g_audio_data[i];

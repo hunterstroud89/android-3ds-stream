@@ -2,7 +2,7 @@
 
 New 3DS XL homebrew (`.cia`) + NUC bridge that streams a Lenovo Legion Y700 (via the existing `y700` / ws-scrcpy stack on Proxmox) with full 3DS button input and **in-app GitHub Releases auto-updating**.
 
-**Version:** `v0.1.5`
+**Version:** `v0.1.7`
 
 ## Install on New 3DS XL (FBI QR)
 

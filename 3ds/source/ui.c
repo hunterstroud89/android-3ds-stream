@@ -332,8 +332,8 @@ typedef struct {
 typedef struct {
     rect_t card;
     int n;
-    menu_item_t item[6];
-    rect_t row[6];
+    menu_item_t item[8];
+    rect_t row[8];
     rect_t chip_sound, chip_abxy;
 } menu_layout_t;
 
@@ -353,19 +353,26 @@ static void menu_layout(const app_state_t *st, menu_layout_t *m) {
         m->item[n].act = UI_ACT_INSTALL_UPDATE;
         snprintf(m->item[n].label, 32, "Install %.20s", st->update_tag);
         m->item[n++].col = C_MINT;
+        m->item[n].act = UI_ACT_DISMISS_UPDATE;
+        snprintf(m->item[n].label, 32, "Later");
+        m->item[n++].col = C_MUTED;
+    } else {
+        m->item[n].act = UI_ACT_UPDATE;
+        snprintf(m->item[n].label, 32, "%s", st->checking_update ? "Checking for updates..." : "Check for Updates");
+        m->item[n++].col = st->checking_update ? C_AMBER : C_TEXT;
     }
     m->item[n].act = UI_ACT_EXIT;
     snprintf(m->item[n].label, 32, "Quit App");
     m->item[n++].col = C_CORAL;
     m->n = n;
 
-    const int rowh = 28, gap = 6, padx = 14, pady = 14, w = 252;
-    int h = pady + n * rowh + (n - 1) * gap + 10 + 24 + pady;
+    const int rowh = 24, gap = 4, padx = 14, pady = 10, w = 252;
+    int h = pady + n * rowh + (n - 1) * gap + 8 + 24 + pady;
     m->card = (rect_t){(320 - w) / 2, (240 - h) / 2, w, h};
     int y = m->card.y + pady;
     for (int i = 0; i < n; i++, y += rowh + gap)
         m->row[i] = (rect_t){m->card.x + padx, y, w - 2 * padx, rowh};
-    y = y - gap + 10;
+    y = y - gap + 8;
     int cw = (w - 2 * padx - 8) / 2;
     m->chip_sound = (rect_t){m->card.x + padx, y, cw, 24};
     m->chip_abxy = (rect_t){m->card.x + padx + cw + 8, y, cw, 24};
@@ -380,7 +387,7 @@ static void draw_menu(const g2d_surf_t *s, const app_state_t *st) {
         rect_t r = m.row[i];
         bool p = pressed(m.item[i].act);
         card(s, r, r.h / 2, p ? C_CARD_HI : 0x222838, p ? C_MINT : 0x222838);
-        g2d_text_bold(s, r.x + r.w / 2 - g2d_text_width(m.item[i].label, 1) / 2, r.y + 10,
+        g2d_text_bold(s, r.x + r.w / 2 - g2d_text_width(m.item[i].label, 1) / 2, r.y + 8,
                       m.item[i].label, 1, m.item[i].col);
     }
     char t[24];
@@ -465,7 +472,7 @@ static void draw_top_idle(const app_state_t *st) {
         g2d_text_center(&s, cx, 198 + i * 10, line, 1, C_AMBER);
     }
 
-    g2d_text(&s, 10, 226, "START  menu", 1, 0x4A526A);
+    g2d_text(&s, 10, 226, "START menu  SELECT mode  L+R+START quit", 1, 0x4A526A);
     char ver[16];
     snprintf(ver, sizeof(ver), "v%s", APP_VERSION);
     g2d_text(&s, 400 - 10 - g2d_text_width(ver, 1), 226, ver, 1, 0x4A526A);

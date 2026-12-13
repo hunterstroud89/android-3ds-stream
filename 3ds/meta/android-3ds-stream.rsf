@@ -1,0 +1,123 @@
+BasicInfo:
+  Title                   : "NUCStream"
+  CompanyCode             : "00"
+  ProductCode             : "CTR-P-A3DS"
+  ContentType             : Application
+  Logo                    : Homebrew
+
+TitleInfo:
+  UniqueId                : 0xA3D50
+  Category                : Application
+  Version                 : 2
+
+Option:
+  UseOnSD                 : true
+  FreeProductCode         : true
+  EnableCompress          : true
+  EnableCrypt             : false
+  MediaFootPadding        : false
+
+AccessControlInfo:
+  CoreVersion             : 2
+  Priority                : 48
+  IdealProcessor          : 0
+  AffinityMask            : 3
+  SystemMode              : 64MB
+  SystemModeExt           : Legacy
+  DescVersion             : 2
+  ReleaseKernelMajor      : "02"
+  ReleaseKernelMinor      : "33"
+  MemoryType              : Application
+  HandleTableSize         : 512
+  IORegisterMapping:
+    - 1ff00000-1ff7ffff
+  MemoryMapping:
+    - 1f000000-1f5fffff:r
+  FileSystemAccess:
+    - DirectSdmc
+    - DirectSdmcWrite
+  SystemCallAccess:
+    ArbitrateAddress: 34
+    Break: 60
+    CancelTimer: 28
+    ClearEvent: 25
+    ClearTimer: 29
+    CloseHandle: 35
+    ConnectToPort: 43
+    ControlMemory: 1
+    CreateAddressArbiter: 33
+    CreateEvent: 23
+    CreateMemoryBlock: 30
+    CreateMutex: 19
+    CreateSemaphore: 21
+    CreateThread: 8
+    CreateTimer: 26
+    DuplicateHandle: 39
+    ExitProcess: 3
+    ExitThread: 9
+    GetHandleInfo: 41
+    GetProcessId: 53
+    GetProcessIdOfThread: 54
+    GetProcessIdealProcessor: 6
+    GetProcessInfo: 55
+    GetResourceLimit: 56
+    GetResourceLimitCurrentValues: 58
+    GetResourceLimitLimitValues: 57
+    GetSystemInfo: 42
+    GetSystemTick: 40
+    GetThreadContext: 59
+    GetThreadId: 11
+    GetThreadIdealProcessor: 15
+    GetThreadPriority: 13
+    MapMemoryBlock: 31
+    OutputDebugString: 61
+    QueryMemory: 2
+    ReleaseMutex: 20
+    ReleaseSemaphore: 22
+    SendSyncRequest1: 44
+    SendSyncRequest2: 45
+    SendSyncRequest3: 46
+    SendSyncRequest4: 47
+    SendSyncRequest: 48
+    SetThreadPriority: 12
+    SetTimer: 27
+    SleepThread: 10
+    UnmapMemoryBlock: 32
+    WaitSynchronization1: 36
+    WaitSynchronizationN: 37
+  ServiceAccessControl:
+    - APT:U
+    - ac:u
+    - am:net
+    - am:u
+    - cfg:u
+    - fs:USER
+    - gsp::Gpu
+    - gsp::Lcd
+    - hid:USER
+    - http:C
+    - ir:rst
+    - mvd:STD
+    - nwm::UDS
+    - ptm:u
+    - soc:U
+    - ssl:C
+    - dsp::DSP
+    - y2r:u
+    - ndm:u
+    - cecd:u
+    - csnd:SND
+    - mic:u
+    - cam:u
+    - ldr:ro
+    - ir:USER
+    - boss:U
+    - news:u
+    - nfc:u
+    - qtm:u
+
+SystemControlInfo:
+  SaveDataSize: 0KB
+  RemasterVersion: 0
+  StackSize: 0x40000
+  JumpId: 0x000A3D5000000000

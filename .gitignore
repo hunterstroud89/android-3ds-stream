@@ -1,0 +1,23 @@
+# 3DS build
+3ds/build/
+3ds/*.elf
+3ds/*.3dsx
+3ds/*.smdh
+3ds/*.cia
+3ds/*.map
+
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+*.egg-info/
+dist/
+build/
+
+# IDE / OS
+.DS_Store
+.idea/
+.vscode/
+*.swp

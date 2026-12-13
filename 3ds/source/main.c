@@ -6,7 +6,12 @@
 
 #include <curl/curl.h>
 
+bool g_irrst_ok = false;
+static bool g_am_ok = false;
+static bool g_curl_ok = false;
+static bool g_soc_ok = false;
 static PrintConsole g_bottom;
+extern bool g_irrst_ok;
 static uint8_t g_payload[256 * 1024];
 
 static void apply_telemetry(app_state_t *st, const uint8_t *p, uint32_t len) {
@@ -73,6 +78,10 @@ static void launch_update_check(app_state_t *st) {
 static void do_install_update(app_state_t *st) {
     if (!st->update_url[0])
         return;
+    if (!g_am_ok) {
+        snprintf(st->status, sizeof(st->status), "install unavailable (am)");
+        return;
+    }
     st->offer_update = false;
     st->update_progress = 0;
     snprintf(st->status, sizeof(st->status), "downloading %s...", st->update_tag);
@@ -91,45 +100,90 @@ static void do_install_update(app_state_t *st) {
     }
 }
 
+static void boot_msg(const char *what, Result r) {
+    if (R_SUCCEEDED(r))
+        printf(" ok   %s
+", what);
+    else
+        printf(" FAIL %s %08lX
+", what, (unsigned long)r);
+}
+
 int main(int argc, char **argv) {
     (void)argc;
     (void)argv;
 
+    /* 1. Graphics + console first so something always renders. */
     gfxInitDefault();
     gfxSetWide(false);
+    osSetSpeedupEnable(true); /* New 3DS 804 MHz + L2; harmless on Old 3DS */
     consoleInit(GFX_BOTTOM, &g_bottom);
+    printf("NUC Stream v%s starting...
+", APP_VERSION);
+    gfxFlushBuffers();
+    gfxSwapBuffers();
+    gspWaitForVBlank();
 
-    aptInit();
-    amInit();
-    hidInit();
-    irrstInit();
-    cfguInit();
-    ptmuInit();
+    /* apt/hid/fs/sdmc are already brought up by libctru's __appInit. */
 
-    curl_global_init(CURL_GLOBAL_DEFAULT);
+    /* 2. Optional services: each failure is reported, never fatal. */
+    Result r = irrstInit();
+    g_irrst_ok = R_SUCCEEDED(r);
+    boot_msg("irrst (C-stick/ZL/ZR)", r);
+
+    r = cfguInit();
+    boot_msg("cfgu", r);
+    bool cfgu_ok = R_SUCCEEDED(r);
+    r = ptmuInit();
+    boot_msg("ptmu", r);
+    bool ptmu_ok = R_SUCCEEDED(r);
+
+    r = amInit();
+    g_am_ok = R_SUCCEEDED(r);
+    boot_msg("am (self-update install)", r);
 
     app_state_t st;
     config_load(&st);
     ui_init();
 
-    Result r = net_init();
-    if (R_FAILED(r)) {
-        printf("socInit failed: %08lX\n", (unsigned long)r);
+    r = net_init();
+    g_soc_ok = R_SUCCEEDED(r);
+    boot_msg("soc (network)", r);
+
+    if (g_soc_ok) {
+        CURLcode cc = curl_global_init(CURL_GLOBAL_DEFAULT);
+        g_curl_ok = (cc == CURLE_OK);
+        boot_msg("curl/mbedtls", g_curl_ok ? 0 : (Result)cc);
     }
 
+    /* MVD is initialised lazily on the first video frame, not here. */
     video_init();
-    audio_init();
+    r = audio_init();
+    boot_msg("ndsp audio", r);
+    if (R_FAILED(r))
+        printf("   (needs sdmc:/3ds/dspfirm.cdc)
+");
     audio_set_enabled(st.sound_on);
     video_set_mode(st.mode);
 
-    /* --- automatic update check on launch --- */
-    launch_update_check(&st);
+    snprintf(st.status, sizeof(st.status), "ready");
+    ui_draw(&st);
+    gfxFlushBuffers();
+    gfxSwapBuffers();
+    gspWaitForVBlank();
+
+    /* 3. Update check on launch (needs net + curl); non-fatal. */
+    if (g_soc_ok && g_curl_ok)
+        launch_update_check(&st);
+    else
+        snprintf(st.status, sizeof(st.status), "no network (update check skipped)");
     ui_draw(&st);
     gfxFlushBuffers();
     gfxSwapBuffers();
 
-    /* Connect to NUC bridge (non-fatal if offline) */
-    do_reconnect(&st);
+    /* 4. Connect to NUC bridge (non-fatal if offline) */
+    if (g_soc_ok)
+        do_reconnect(&st);
 
     bool touch_was = false;
 
@@ -170,10 +224,12 @@ int main(int argc, char **argv) {
                 config_save(&st);
                 break;
             case UI_ACT_RECONNECT:
-                do_reconnect(&st);
+                if (g_soc_ok)
+                    do_reconnect(&st);
                 break;
             case UI_ACT_UPDATE:
-                launch_update_check(&st);
+                if (g_soc_ok && g_curl_ok)
+                    launch_update_check(&st);
                 break;
             case UI_ACT_INSTALL_UPDATE:
                 do_install_update(&st);
@@ -232,14 +288,17 @@ int main(int argc, char **argv) {
     audio_exit();
     video_exit();
     net_exit();
-    curl_global_cleanup();
+    if (g_curl_ok)
+        curl_global_cleanup();
 
-    ptmuExit();
-    cfguExit();
-    irrstExit();
-    hidExit();
-    amExit();
-    aptExit();
+    if (ptmu_ok)
+        ptmuExit();
+    if (cfgu_ok)
+        cfguExit();
+    if (g_irrst_ok)
+        irrstExit();
+    if (g_am_ok)
+        amExit();
     gfxExit();
     return 0;
 }

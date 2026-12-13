@@ -13,15 +13,28 @@ static size_t g_outbuf_size = 800 * 240 * 2;
 static MVDSTD_Config g_mvdcfg;
 static bool g_mvd_ok = false;
 static bool g_wide = false;
+void video_set_mode(ui_video_mode_t mode);
 
+bool g_mvd_failed_reported = false;
+static bool g_mvd_tried = false;
+
+/* No-op at boot: buffers + mvd:STD are created lazily on the first video NAL,
+ * so a missing/unsupported MVD service can never break startup. */
 Result video_init(void) {
-    if (g_inited)
-        return 0;
+    return 0;
+}
+
+static bool ensure_mvd(void) {
+    if (g_mvd_ok)
+        return true;
+    if (g_mvd_tried)
+        return false;
+    g_mvd_tried = true;
 
     g_inbuf = (u8 *)linearMemAlign(g_inbuf_size, 0x40);
     g_outbuf = (u8 *)linearMemAlign(g_outbuf_size, 0x40);
     if (!g_inbuf || !g_outbuf)
-        return -1;
+        return false;
 
     /* Prefer physical addresses in the 0x30* linear range (New 3DS). */
     Result ret = mvdstdInit(MVDMODE_VIDEOPROCESSING, MVD_INPUT_H264,
@@ -33,12 +46,14 @@ Result video_init(void) {
     }
 
     g_inited = true;
-    return 0;
+    if (!g_mvd_ok)
+        g_mvd_failed_reported = true;
+    if (g_mvd_ok)
+        video_set_mode(g_mode);
+    return g_mvd_ok;
 }
 
 void video_exit(void) {
-    if (!g_inited)
-        return;
     if (g_mvd_ok) {
         mvdstdExit();
         g_mvd_ok = false;
@@ -52,6 +67,7 @@ void video_exit(void) {
         g_outbuf = NULL;
     }
     g_inited = false;
+    g_mvd_tried = false;
 }
 
 void video_set_mode(ui_video_mode_t mode) {
@@ -81,7 +97,7 @@ static const u8 *find_start_code(const u8 *p, const u8 *end, int *sc_len) {
 }
 
 static void process_one_nal(const u8 *nal, size_t nal_size) {
-    if (!g_mvd_ok || nal_size < 4 || nal_size > g_inbuf_size)
+    if (!ensure_mvd() || nal_size < 4 || nal_size > g_inbuf_size)
         return;
 
     /* mvdstd wants NAL starting with 00 00 01 */
@@ -108,6 +124,8 @@ static void process_one_nal(const u8 *nal, size_t nal_size) {
 
 void video_feed_nal(const uint8_t *data, uint32_t length) {
     if (!data || length < 4)
+        return;
+    if (!ensure_mvd())
         return;
 
     const u8 *end = data + length;

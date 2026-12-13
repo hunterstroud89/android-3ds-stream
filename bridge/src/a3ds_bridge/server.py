@@ -55,7 +55,7 @@ class ClientSession:
     async def run(self) -> None:
         peer = self.writer.get_extra_info("peername")
         log.info("3DS client connected: %s", peer)
-        await self.send_packet(PacketType.HELLO, b"a3ds-bridge/0.1.0")
+        await self.send_packet(PacketType.HELLO, b"a3ds-bridge/0.1.1")
         await self.transcoder.start(wide=False)
 
         self.y700 = Y700Client(self.cfg.y700_ws, self.cfg.y700_serial)

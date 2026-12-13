@@ -34,6 +34,9 @@ typedef struct {
     bool quit;
 } app_state_t;
 
+extern bool g_irrst_ok; /* set by main when irrstInit succeeded */
+extern bool g_mvd_failed_reported;
+
 /* config.c */
 void config_load(app_state_t *st);
 void config_save(const app_state_t *st);

@@ -9,14 +9,16 @@ void input_poll_and_send(app_state_t *st) {
         return;
 
     hidScanInput();
-    irrstScanInput();
 
     u32 keys = hidKeysHeld();
-    keys |= irrstKeysHeld();
-
     circlePosition circle, cstick;
+    memset(&cstick, 0, sizeof(cstick));
+    if (g_irrst_ok) {
+        irrstScanInput();
+        keys |= irrstKeysHeld();
+        irrstCstickRead(&cstick);
+    }
     hidCircleRead(&circle);
-    irrstCstickRead(&cstick);
 
     touchPosition touch;
     hidTouchRead(&touch);

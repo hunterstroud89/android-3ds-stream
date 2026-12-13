@@ -102,11 +102,9 @@ static void do_install_update(app_state_t *st) {
 
 static void boot_msg(const char *what, Result r) {
     if (R_SUCCEEDED(r))
-        printf(" ok   %s
-", what);
+        printf(" ok   %s\n", what);
     else
-        printf(" FAIL %s %08lX
-", what, (unsigned long)r);
+        printf(" FAIL %s %08lX\n", what, (unsigned long)r);
 }
 
 int main(int argc, char **argv) {
@@ -118,8 +116,7 @@ int main(int argc, char **argv) {
     gfxSetWide(false);
     osSetSpeedupEnable(true); /* New 3DS 804 MHz + L2; harmless on Old 3DS */
     consoleInit(GFX_BOTTOM, &g_bottom);
-    printf("NUC Stream v%s starting...
-", APP_VERSION);
+    printf("NUC Stream v%s starting...\n", APP_VERSION);
     gfxFlushBuffers();
     gfxSwapBuffers();
     gspWaitForVBlank();
@@ -161,8 +158,7 @@ int main(int argc, char **argv) {
     r = audio_init();
     boot_msg("ndsp audio", r);
     if (R_FAILED(r))
-        printf("   (needs sdmc:/3ds/dspfirm.cdc)
-");
+        printf("   (needs sdmc:/3ds/dspfirm.cdc)\n");
     audio_set_enabled(st.sound_on);
     video_set_mode(st.mode);
 

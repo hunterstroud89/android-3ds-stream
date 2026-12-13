@@ -13,6 +13,7 @@ static size_t g_outbuf_size = 800 * 240 * 2;
 static MVDSTD_Config g_mvdcfg;
 static bool g_mvd_ok = false;
 static bool g_wide = false;
+static u64 g_last_frame_ms = 0;
 void video_set_mode(ui_video_mode_t mode);
 
 bool g_mvd_failed_reported = false;
@@ -120,6 +121,7 @@ static void process_one_nal(const u8 *nal, size_t nal_size) {
     u8 *fb = gfxGetFramebuffer(GFX_TOP, GFX_LEFT, NULL, NULL);
     g_mvdcfg.physaddr_outdata0 = osConvertVirtToPhys(fb);
     mvdstdRenderVideoFrame(&g_mvdcfg, true);
+    g_last_frame_ms = osGetTime();
 }
 
 void video_feed_nal(const uint8_t *data, uint32_t length) {
@@ -159,4 +161,9 @@ void video_feed_nal(const uint8_t *data, uint32_t length) {
 void video_present(void) {
     /* MVD already wrote the framebuffer when a frame completed. */
     (void)g_mode;
+}
+
+/* True while decoded frames are arriving (top screen belongs to MVD). */
+bool video_active(void) {
+    return g_last_frame_ms != 0 && (osGetTime() - g_last_frame_ms) < 1500;
 }

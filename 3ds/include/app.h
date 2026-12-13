@@ -67,7 +67,9 @@ void audio_feed_pcm(const int16_t *samples, uint32_t nbytes);
 /* input.c */
 void input_poll_and_send(app_state_t *st);
 
-/* ui.c */
+/* ui.c — software-rendered, see gfx2d.h */
+void ui_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+bool video_active(void);
 void ui_init(void);
 void ui_draw(app_state_t *st);
 int ui_handle_touch(app_state_t *st, touchPosition touch, bool pressed);

@@ -10,7 +10,6 @@ bool g_irrst_ok = false;
 static bool g_am_ok = false;
 static bool g_curl_ok = false;
 static bool g_soc_ok = false;
-static PrintConsole g_bottom;
 extern bool g_irrst_ok;
 static uint8_t g_payload[256 * 1024];
 
@@ -91,7 +90,7 @@ static void do_install_update(app_state_t *st) {
 
     Result r = updater_download_and_install(st->update_url, &st->update_progress);
     if (R_SUCCEEDED(r)) {
-        snprintf(st->status, sizeof(st->status), "installed %s — reboot app", st->update_tag);
+        snprintf(st->status, sizeof(st->status), "installed %s - restart app", st->update_tag);
         st->update_progress = 100;
     } else {
         snprintf(st->status, sizeof(st->status), "update failed (%08lX)", (unsigned long)r);
@@ -101,32 +100,39 @@ static void do_install_update(app_state_t *st) {
 }
 
 static void boot_msg(const char *what, Result r) {
-    if (R_SUCCEEDED(r))
-        printf(" ok   %s\n", what);
-    else
-        printf(" FAIL %s %08lX\n", what, (unsigned long)r);
+    if (R_FAILED(r))
+        ui_log("%s init failed: %08lX", what, (unsigned long)r);
+}
+
+static void present(app_state_t *st) {
+    ui_draw(st);
+    gfxFlushBuffers();
+    gfxSwapBuffers();
+    gspWaitForVBlank();
 }
 
 int main(int argc, char **argv) {
     (void)argc;
     (void)argv;
 
-    /* 1. Graphics + console first so something always renders. */
+    /* 1. Graphics first, then paint a splash so something always renders. */
     gfxInitDefault();
     gfxSetWide(false);
     osSetSpeedupEnable(true); /* New 3DS 804 MHz + L2; harmless on Old 3DS */
-    consoleInit(GFX_BOTTOM, &g_bottom);
-    printf("NUC Stream v%s starting...\n", APP_VERSION);
-    gfxFlushBuffers();
-    gfxSwapBuffers();
-    gspWaitForVBlank();
+
+    app_state_t st;
+    config_load(&st);
+    ui_init();
+    snprintf(st.status, sizeof(st.status), "starting...");
+    present(&st);
+    present(&st); /* both buffers */
 
     /* apt/hid/fs/sdmc are already brought up by libctru's __appInit. */
 
-    /* 2. Optional services: each failure is reported, never fatal. */
+    /* 2. Optional services: each failure is logged, never fatal. */
     Result r = irrstInit();
     g_irrst_ok = R_SUCCEEDED(r);
-    boot_msg("irrst (C-stick/ZL/ZR)", r);
+    boot_msg("irrst", r);
 
     r = cfguInit();
     boot_msg("cfgu", r);
@@ -137,45 +143,36 @@ int main(int argc, char **argv) {
 
     r = amInit();
     g_am_ok = R_SUCCEEDED(r);
-    boot_msg("am (self-update install)", r);
-
-    app_state_t st;
-    config_load(&st);
-    ui_init();
+    boot_msg("am", r);
 
     r = net_init();
     g_soc_ok = R_SUCCEEDED(r);
-    boot_msg("soc (network)", r);
+    boot_msg("soc", r);
 
     if (g_soc_ok) {
         CURLcode cc = curl_global_init(CURL_GLOBAL_DEFAULT);
         g_curl_ok = (cc == CURLE_OK);
-        boot_msg("curl/mbedtls", g_curl_ok ? 0 : (Result)cc);
+        if (!g_curl_ok)
+            ui_log("curl init failed: %d", (int)cc);
     }
 
     /* MVD is initialised lazily on the first video frame, not here. */
     video_init();
     r = audio_init();
-    boot_msg("ndsp audio", r);
     if (R_FAILED(r))
-        printf("   (needs sdmc:/3ds/dspfirm.cdc)\n");
+        ui_log("no audio: dspfirm.cdc? (%08lX)", (unsigned long)r);
     audio_set_enabled(st.sound_on);
     video_set_mode(st.mode);
 
     snprintf(st.status, sizeof(st.status), "ready");
-    ui_draw(&st);
-    gfxFlushBuffers();
-    gfxSwapBuffers();
-    gspWaitForVBlank();
+    present(&st);
 
     /* 3. Update check on launch (needs net + curl); non-fatal. */
     if (g_soc_ok && g_curl_ok)
         launch_update_check(&st);
     else
         snprintf(st.status, sizeof(st.status), "no network (update check skipped)");
-    ui_draw(&st);
-    gfxFlushBuffers();
-    gfxSwapBuffers();
+    present(&st);
 
     /* 4. Connect to NUC bridge (non-fatal if offline) */
     if (g_soc_ok)

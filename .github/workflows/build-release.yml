@@ -39,13 +39,17 @@ jobs:
     runs-on: ubuntu-latest
     container:
       image: devkitpro/devkitarm:latest
+    # GitHub runs container steps with `sh` by default; force bash for `source`/arrays.
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v4
 
       - name: Install 3DS libraries
         run: |
           set -eux
-          source /etc/profile.d/devkit-env.sh
+          . /etc/profile.d/devkit-env.sh
           dkp-pacman -Sy --noconfirm
           dkp-pacman -S --noconfirm --needed \
             libctru citro3d citro2d \
@@ -58,7 +62,7 @@ jobs:
       - name: Install makerom + bannertool
         run: |
           set -eux
-          source /etc/profile.d/devkit-env.sh
+          . /etc/profile.d/devkit-env.sh
           apt-get update -qq
           apt-get install -y -qq curl unzip ca-certificates
           bash 3ds/scripts/install-cia-tools.sh "$DEVKITPRO/tools/bin"
@@ -72,7 +76,7 @@ jobs:
         working-directory: 3ds
         run: |
           set -eux
-          source /etc/profile.d/devkit-env.sh
+          . /etc/profile.d/devkit-env.sh
           export PATH="$DEVKITARM/bin:$DEVKITPRO/tools/bin:$PATH"
           make clean || true
           make -j"$(nproc)" all

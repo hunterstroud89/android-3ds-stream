@@ -20,6 +20,17 @@ void input_poll_and_send(app_state_t *st) {
     }
     hidCircleRead(&circle);
 
+    /* Default: the big L/R shoulders are the analog-style triggers (L2/R2 ->
+     * Xbox LT/RT) and ZL/ZR are the bumpers (L1/R1 -> LB/RB). */
+    if (st->swap_triggers) {
+        u32 l = keys & KEY_L, r = keys & KEY_R, zl = keys & KEY_ZL, zr = keys & KEY_ZR;
+        keys &= ~(u32)(KEY_L | KEY_R | KEY_ZL | KEY_ZR);
+        if (l) keys |= KEY_ZL;
+        if (r) keys |= KEY_ZR;
+        if (zl) keys |= KEY_L;
+        if (zr) keys |= KEY_R;
+    }
+
     touchPosition touch;
     hidTouchRead(&touch);
     bool touching = (keys & KEY_TOUCH) != 0;

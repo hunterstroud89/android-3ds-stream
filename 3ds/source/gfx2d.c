@@ -3,8 +3,6 @@
 #include <math.h>
 #include <string.h>
 
-#include "font8x8.h"
-
 void g2d_begin(g2d_surf_t *s, gfxScreen_t screen) {
     u16 fbw = 0, fbh = 0;
     s->fb = gfxGetFramebuffer(screen, GFX_LEFT, &fbw, &fbh);
@@ -12,13 +10,34 @@ void g2d_begin(g2d_surf_t *s, gfxScreen_t screen) {
     s->w = fbh;  /* height = 320 / 400 / 800 */
 }
 
-static inline void put_px(const g2d_surf_t *s, int x, int y, uint32_t rgb) {
-    if (x < 0 || y < 0 || x >= s->w || y >= s->h)
+static inline u8 *px_at(const g2d_surf_t *s, int x, int y) {
+    return s->fb + ((size_t)x * s->h + (s->h - 1 - y)) * 3;
+}
+
+static inline void blend_px(u8 *p, uint32_t rgb, int a) {
+    if (a <= 0)
         return;
-    u8 *p = s->fb + ((size_t)x * s->h + (s->h - 1 - y)) * 3;
-    p[0] = rgb & 0xFF;
-    p[1] = (rgb >> 8) & 0xFF;
-    p[2] = (rgb >> 16) & 0xFF;
+    if (a >= 255) {
+        p[0] = rgb & 0xFF;
+        p[1] = (rgb >> 8) & 0xFF;
+        p[2] = (rgb >> 16) & 0xFF;
+        return;
+    }
+    int ia = 255 - a;
+    p[0] = (u8)((p[0] * ia + (int)(rgb & 0xFF) * a + 127) / 255);
+    p[1] = (u8)((p[1] * ia + (int)((rgb >> 8) & 0xFF) * a + 127) / 255);
+    p[2] = (u8)((p[2] * ia + (int)((rgb >> 16) & 0xFF) * a + 127) / 255);
+}
+
+uint32_t g2d_mix(uint32_t a, uint32_t b, int t) {
+    if (t <= 0) return a;
+    if (t >= 255) return b;
+    int ar = (a >> 16) & 0xFF, ag = (a >> 8) & 0xFF, ab = a & 0xFF;
+    int br = (b >> 16) & 0xFF, bg = (b >> 8) & 0xFF, bb = b & 0xFF;
+    int r = ar + (br - ar) * t / 255;
+    int g = ag + (bg - ag) * t / 255;
+    int bl = ab + (bb - ab) * t / 255;
+    return ((uint32_t)r << 16) | ((uint32_t)g << 8) | (uint32_t)bl;
 }
 
 void g2d_rect(const g2d_surf_t *s, int x, int y, int w, int h, uint32_t rgb) {
@@ -30,7 +49,6 @@ void g2d_rect(const g2d_surf_t *s, int x, int y, int w, int h, uint32_t rgb) {
         return;
     u8 b = rgb & 0xFF, g = (rgb >> 8) & 0xFF, r = (rgb >> 16) & 0xFF;
     for (int cx = x0; cx < x1; cx++) {
-        /* a column is contiguous in memory, with y running backwards */
         u8 *p = s->fb + ((size_t)cx * s->h + (s->h - y1)) * 3;
         for (int cy = y0; cy < y1; cy++) {
             p[0] = b;
@@ -41,107 +59,18 @@ void g2d_rect(const g2d_surf_t *s, int x, int y, int w, int h, uint32_t rgb) {
     }
 }
 
-static int corner_inset(int row, int h, int r) {
-    if (r <= 0)
-        return 0;
-    int d = row < h - 1 - row ? row : h - 1 - row;
-    if (d >= r)
-        return 0;
-    float dy = (float)r - (float)d - 0.5f;
-    float dx = sqrtf((float)(r * r) - dy * dy);
-    int inset = r - (int)(dx + 0.5f);
-    return inset < 0 ? 0 : inset;
-}
-
-static uint32_t lerp_rgb(uint32_t a, uint32_t b, int num, int den) {
-    if (den <= 0)
-        return a;
-    int ar = (a >> 16) & 0xFF, ag = (a >> 8) & 0xFF, ab = a & 0xFF;
-    int br = (b >> 16) & 0xFF, bg = (b >> 8) & 0xFF, bb = b & 0xFF;
-    int r = ar + (br - ar) * num / den;
-    int g = ag + (bg - ag) * num / den;
-    int bl = ab + (bb - ab) * num / den;
-    return ((uint32_t)r << 16) | ((uint32_t)g << 8) | (uint32_t)bl;
-}
-
-void g2d_rrect_grad(const g2d_surf_t *s, int x, int y, int w, int h, int r,
-                    uint32_t top, uint32_t bottom) {
-    for (int row = 0; row < h; row++) {
-        int in = corner_inset(row, h, r);
-        g2d_rect(s, x + in, y + row, w - 2 * in, 1, lerp_rgb(top, bottom, row, h - 1));
-    }
-}
-
-void g2d_rrect(const g2d_surf_t *s, int x, int y, int w, int h, int r, uint32_t rgb) {
-    g2d_rrect_grad(s, x, y, w, h, r, rgb, rgb);
-}
-
-void g2d_rrect_outline(const g2d_surf_t *s, int x, int y, int w, int h, int r, uint32_t rgb) {
-    for (int row = 0; row < h; row++) {
-        int in = corner_inset(row, h, r);
-        if (row == 0 || row == h - 1) {
-            g2d_rect(s, x + in, y + row, w - 2 * in, 1, rgb);
-        } else {
-            g2d_rect(s, x + in, y + row, 1, 1, rgb);
-            g2d_rect(s, x + w - 1 - in, y + row, 1, 1, rgb);
-        }
-    }
-}
-
-int g2d_text_width(const char *str, int scale) {
-    return (int)strlen(str) * 8 * scale;
-}
-
-void g2d_text(const g2d_surf_t *s, int x, int y, const char *str, int scale, uint32_t rgb) {
-    for (; *str; str++, x += 8 * scale) {
-        unsigned c = (unsigned char)*str;
-        if (c > 127)
-            c = '?';
-        const unsigned char *gl = font8x8_basic[c];
-        for (int row = 0; row < 8; row++) {
-            unsigned bits = gl[row];
-            int col = 0;
-            while (col < 8) {
-                if (!(bits & (1u << col))) {
-                    col++;
-                    continue;
-                }
-                int run = 0; /* merge horizontal runs into one rect */
-                while (col + run < 8 && (bits & (1u << (col + run))))
-                    run++;
-                g2d_rect(s, x + col * scale, y + row * scale, run * scale, scale, rgb);
-                col += run;
-            }
-        }
-    }
-}
-
-void g2d_text_bold(const g2d_surf_t *s, int x, int y, const char *str, int scale, uint32_t rgb) {
-    g2d_text(s, x, y, str, scale, rgb);
-    g2d_text(s, x + 1, y, str, scale, rgb);
-}
-
-void g2d_text_center(const g2d_surf_t *s, int cx, int y, const char *str, int scale, uint32_t rgb) {
-    g2d_text(s, cx - g2d_text_width(str, scale) / 2, y, str, scale, rgb);
-}
-
-void g2d_fit_text(char *out, size_t cap, const char *str, int max_px, int scale) {
-    size_t max_chars = (size_t)(max_px / (8 * scale));
-    if (max_chars + 1 > cap)
-        max_chars = cap - 1;
-    size_t n = strlen(str);
-    if (n <= max_chars) {
-        memcpy(out, str, n + 1);
+void g2d_rect_a(const g2d_surf_t *s, int x, int y, int w, int h, uint32_t rgb, int alpha) {
+    if (alpha >= 255) {
+        g2d_rect(s, x, y, w, h, rgb);
         return;
     }
-    if (max_chars < 3) {
-        out[0] = 0;
-        return;
+    int x0 = x < 0 ? 0 : x, y0 = y < 0 ? 0 : y;
+    int x1 = x + w > s->w ? s->w : x + w, y1 = y + h > s->h ? s->h : y + h;
+    for (int cx = x0; cx < x1; cx++) {
+        u8 *p = s->fb + ((size_t)cx * s->h + (s->h - y1)) * 3;
+        for (int cy = y0; cy < y1; cy++, p += 3)
+            blend_px(p, rgb, alpha);
     }
-    memcpy(out, str, max_chars - 2);
-    out[max_chars - 2] = '.';
-    out[max_chars - 1] = '.';
-    out[max_chars] = 0;
 }
 
 void g2d_vgrad(const g2d_surf_t *s, int x, int y, int w, int h, uint32_t top, uint32_t bottom) {
@@ -153,14 +82,14 @@ void g2d_vgrad(const g2d_surf_t *s, int x, int y, int w, int h, uint32_t top, ui
         return;
     uint8_t lut[240][3];
     for (int cy = y0; cy < y1; cy++) {
-        uint32_t c = lerp_rgb(top, bottom, cy - y, h - 1);
+        uint32_t c = g2d_mix(top, bottom, h > 1 ? (cy - y) * 255 / (h - 1) : 0);
         lut[cy][0] = c & 0xFF;
         lut[cy][1] = (c >> 8) & 0xFF;
         lut[cy][2] = (c >> 16) & 0xFF;
     }
     for (int cx = x0; cx < x1; cx++) {
         u8 *p = s->fb + ((size_t)cx * s->h + (s->h - y1)) * 3;
-        for (int cy = y1 - 1; cy >= y0; cy--) { /* memory runs bottom-up */
+        for (int cy = y1 - 1; cy >= y0; cy--) {
             p[0] = lut[cy][0];
             p[1] = lut[cy][1];
             p[2] = lut[cy][2];
@@ -169,18 +98,228 @@ void g2d_vgrad(const g2d_surf_t *s, int x, int y, int w, int h, uint32_t top, ui
     }
 }
 
-void g2d_circle(const g2d_surf_t *s, int cx, int cy, int r, uint32_t rgb) {
-    for (int dy = -r; dy <= r; dy++) {
-        float f = (float)(r * r) - (float)(dy * dy) + (float)r * 0.5f;
-        if (f < 0)
-            continue;
-        int dx = (int)sqrtf(f);
-        g2d_rect(s, cx - dx, cy + dy, 2 * dx + 1, 1, rgb);
-    }
-}
-
 void g2d_dim(const g2d_surf_t *s, int num256) {
+    if (num256 >= 256)
+        return;
     size_t n = (size_t)s->w * s->h * 3;
     for (size_t i = 0; i < n; i++)
         s->fb[i] = (u8)((s->fb[i] * num256) >> 8);
+}
+
+/* signed distance from (px,py) to a rounded box centred at (cx,cy) with half size hx,hy */
+static inline float rbox_sdf(float px, float py, float cx, float cy, float hx, float hy, float r) {
+    float qx = fabsf(px - cx) - (hx - r);
+    float qy = fabsf(py - cy) - (hy - r);
+    float ox = qx > 0 ? qx : 0, oy = qy > 0 ? qy : 0;
+    float outside = sqrtf(ox * ox + oy * oy);
+    float m = qx > qy ? qx : qy;
+    float inside = m < 0 ? m : 0;
+    return outside + inside - r;
+}
+
+void g2d_rrect_aa(const g2d_surf_t *s, float x0, float y0, float x1, float y1, float r, float stroke,
+                  uint32_t top, uint32_t bottom, int alpha) {
+    if (x1 <= x0 || y1 <= y0 || alpha <= 0)
+        return;
+    float hx = (x1 - x0) * 0.5f, hy = (y1 - y0) * 0.5f;
+    if (r > hx) r = hx;
+    if (r > hy) r = hy;
+    if (r < 0) r = 0;
+    float cx = x0 + hx, cy = y0 + hy;
+    int ix0 = (int)floorf(x0), iy0 = (int)floorf(y0), ix1 = (int)ceilf(x1), iy1 = (int)ceilf(y1);
+    if (ix0 < 0) ix0 = 0;
+    if (iy0 < 0) iy0 = 0;
+    if (ix1 > s->w) ix1 = s->w;
+    if (iy1 > s->h) iy1 = s->h;
+    float hgt = y1 - y0;
+    for (int y = iy0; y < iy1; y++) {
+        float fy = y + 0.5f;
+        float t = (fy - y0) / hgt;
+        if (t < 0) t = 0;
+        if (t > 1) t = 1;
+        uint32_t col = g2d_mix(top, bottom, (int)(t * 255.0f + 0.5f));
+        for (int x = ix0; x < ix1; x++) {
+            float d = rbox_sdf(x + 0.5f, fy, cx, cy, hx, hy, r);
+            float cov = 0.5f - d;
+            if (cov <= 0)
+                continue;
+            if (cov > 1) cov = 1;
+            if (stroke > 0) {
+                float inner = 0.5f - (d + stroke); /* coverage of the hole */
+                if (inner > 0)
+                    cov -= inner > 1 ? 1 : inner;
+                if (cov <= 0)
+                    continue;
+            }
+            blend_px(px_at(s, x, y), col, (int)(cov * alpha + 0.5f));
+        }
+    }
+}
+
+void g2d_circle_aa(const g2d_surf_t *s, float cx, float cy, float r, uint32_t rgb, int alpha) {
+    g2d_rrect_aa(s, cx - r, cy - r, cx + r, cy + r, r, 0, rgb, rgb, alpha);
+}
+
+void g2d_shadow(const g2d_surf_t *s, float x0, float y0, float x1, float y1, float r, int alpha, int blur,
+                int dy) {
+    if (blur < 1)
+        blur = 1;
+    int a = alpha / (blur + 1);
+    if (a < 1)
+        a = 1;
+    for (int i = blur; i >= 0; i--)
+        g2d_rrect_aa(s, x0 - i, y0 - i + dy, x1 + i, y1 + i + dy, r + i, 0, 0, 0, a);
+}
+
+void g2d_glow(const g2d_surf_t *s, int cx, int cy, int radius, uint32_t rgb, int alpha) {
+    int x0 = cx - radius < 0 ? 0 : cx - radius, x1 = cx + radius > s->w ? s->w : cx + radius;
+    int y0 = cy - radius < 0 ? 0 : cy - radius, y1 = cy + radius > s->h ? s->h : cy + radius;
+    float inv = 1.0f / (float)radius;
+    for (int x = x0; x < x1; x++)
+        for (int y = y0; y < y1; y++) {
+            float dx = (x - cx) * inv, dy = (y - cy) * inv;
+            float d = sqrtf(dx * dx + dy * dy);
+            if (d >= 1)
+                continue;
+            float k = 1 - d;
+            blend_px(px_at(s, x, y), rgb, (int)(alpha * k * k + 0.5f));
+        }
+}
+
+/* ---- text ---- */
+
+/* Next glyph index from UTF-8 (advances *p); -1 at end. */
+static int next_glyph(const char **p) {
+    const unsigned char *u = (const unsigned char *)*p;
+    if (!*u)
+        return -1;
+    if (u[0] < 0x80) {
+        *p += 1;
+        return (u[0] >= 32 && u[0] < 127) ? u[0] - 32 : ('?' - 32);
+    }
+    if (u[0] == 0xC2 && u[1] == 0xB7) {
+        *p += 2;
+        return G2D_GLYPH_MIDDOT;
+    }
+    if (u[0] == 0xE2 && u[1] == 0x80 && u[2] == 0xA6) {
+        *p += 3;
+        return G2D_GLYPH_ELLIPSIS;
+    }
+    if (u[0] == 0xE2 && u[1] == 0x86 && u[2] == 0x92) {
+        *p += 3;
+        return G2D_GLYPH_ARROW;
+    }
+    /* skip any other multibyte sequence */
+    int n = 1;
+    while (u[n] && (u[n] & 0xC0) == 0x80)
+        n++;
+    *p += n;
+    return '?' - 32;
+}
+
+static int kern_adj(const g2d_font_t *f, int a, int b) {
+    if (a < 0 || a > 94 || b < 0 || b > 94 || !f->nkern)
+        return 0;
+    int lo = 0, hi = f->nkern - 1;
+    int key = (a << 8) | b;
+    while (lo <= hi) {
+        int mid = (lo + hi) >> 1;
+        int k = (f->kern[mid].a << 8) | f->kern[mid].b;
+        if (k == key)
+            return f->kern[mid].adj;
+        if (k < key)
+            lo = mid + 1;
+        else
+            hi = mid - 1;
+    }
+    return 0;
+}
+
+static void draw_glyph(const g2d_surf_t *s, const g2d_font_t *f, int gi, int x, int y, uint32_t rgb) {
+    const g2d_glyph_t *g = &f->g[gi];
+    const uint8_t *a = f->bits + g->off;
+    int gx = x + g->ox, gy = y + g->oy;
+    for (int row = 0; row < g->h; row++) {
+        int yy = gy + row;
+        if (yy < 0 || yy >= s->h)
+            continue;
+        for (int col = 0; col < g->w; col++) {
+            int v = a[row * g->w + col];
+            int xx = gx + col;
+            if (!v || xx < 0 || xx >= s->w)
+                continue;
+            blend_px(px_at(s, xx, yy), rgb, v);
+        }
+    }
+}
+
+int g2d_text(const g2d_surf_t *s, const g2d_font_t *f, int x, int y, const char *str, uint32_t rgb) {
+    int pen = x * 64, prev = -1, gi;
+    while ((gi = next_glyph(&str)) >= 0) {
+        pen += kern_adj(f, prev, gi);
+        if (s)
+            draw_glyph(s, f, gi, (pen + 32) >> 6, y, rgb);
+        pen += f->g[gi].adv;
+        prev = gi;
+    }
+    return (pen + 32) >> 6;
+}
+
+int g2d_text_w(const g2d_font_t *f, const char *str) {
+    return g2d_text(NULL, f, 0, 0, str, 0);
+}
+
+void g2d_text_c(const g2d_surf_t *s, const g2d_font_t *f, int cx, int y, const char *str, uint32_t rgb) {
+    g2d_text(s, f, cx - g2d_text_w(f, str) / 2, y, str, rgb);
+}
+
+void g2d_text_r(const g2d_surf_t *s, const g2d_font_t *f, int rx, int y, const char *str, uint32_t rgb) {
+    g2d_text(s, f, rx - g2d_text_w(f, str), y, str, rgb);
+}
+
+int g2d_text_vc(const g2d_font_t *f, int cy) {
+    int cap = (f->px * 727 + 500) / 1000; /* Inter cap height = 0.727 em */
+    return cy - (cap + 1) / 2 - (f->ascent - cap);
+}
+
+void g2d_text_fit(char *out, size_t cap, const g2d_font_t *f, const char *str, int max_px) {
+    size_t n = strlen(str);
+    if (n + 1 > cap)
+        n = cap - 1;
+    memcpy(out, str, n);
+    out[n] = 0;
+    if (g2d_text_w(f, out) <= max_px)
+        return;
+    while (n > 0) {
+        n--;
+        while (n > 0 && ((unsigned char)out[n] & 0xC0) == 0x80)
+            n--; /* don't cut a UTF-8 sequence */
+        while (n > 0 && out[n - 1] == ' ')
+            n--;
+        if (n + 4 > cap)
+            continue;
+        memcpy(out + n, "\xE2\x80\xA6", 4);
+        if (g2d_text_w(f, out) <= max_px)
+            return;
+    }
+    out[0] = 0;
+}
+
+void g2d_icon(const g2d_surf_t *s, const g2d_icon_t *ic, int x, int y, uint32_t rgb, int alpha) {
+    for (int row = 0; row < ic->h; row++) {
+        int yy = y + row;
+        if (yy < 0 || yy >= s->h)
+            continue;
+        for (int col = 0; col < ic->w; col++) {
+            int v = ic->a[row * ic->w + col];
+            int xx = x + col;
+            if (!v || xx < 0 || xx >= s->w)
+                continue;
+            blend_px(px_at(s, xx, yy), rgb, v * alpha / 255);
+        }
+    }
+}
+
+void g2d_icon_c(const g2d_surf_t *s, const g2d_icon_t *ic, int cx, int cy, uint32_t rgb, int alpha) {
+    g2d_icon(s, ic, cx - ic->w / 2, cy - ic->h / 2, rgb, alpha);
 }

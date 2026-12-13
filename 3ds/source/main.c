@@ -52,8 +52,8 @@ static void do_reconnect(app_state_t *st) {
     if (R_SUCCEEDED(r)) {
         st->connected = true;
         snprintf(st->status, sizeof(st->status), "connected");
-        net_log("hello v%s mode=%d sound=%d touchpad=%d", APP_VERSION, (int)st->mode, (int)st->sound_on,
-                (int)st->touchpad);
+        net_log("hello v%s mode=%d sound=%d touchpad=%d swap_triggers=%d", APP_VERSION, (int)st->mode,
+                (int)st->sound_on, (int)st->touchpad, (int)st->swap_triggers);
         video_log_state();
         log_audio_status();
         {
@@ -280,17 +280,9 @@ int main(int argc, char **argv) {
     bool tp_hold = false; /* finger that tapped "Touchpad" must lift before it drives the tablet */
 
     while (aptMainLoop() && !st.quit) {
+        /* Every physical button belongs to the tablet: the UI is touch only
+         * (no START/SELECT/B shortcuts). Quit lives in the battery-pill menu. */
         hidScanInput();
-        u32 down = hidKeysDown();
-        u32 held_keys = hidKeysHeld();
-        if ((down & KEY_START) && (held_keys & KEY_L) && (held_keys & KEY_R))
-            st.quit = true;
-        else if (down & KEY_START)
-            ui_menu_set(!ui_menu_is_open());
-        if ((down & KEY_B) && ui_menu_is_open())
-            ui_menu_set(false);
-        if ((down & KEY_SELECT) && !ui_menu_is_open())
-            cycle_mode(&st);
         power_poll();
 
         touchPosition touch;
@@ -301,6 +293,14 @@ int main(int argc, char **argv) {
             switch (act) {
             case UI_ACT_MENU:
                 ui_menu_set(true);
+                break;
+            case UI_ACT_MENU_CLOSE:
+                ui_menu_set(false);
+                break;
+            case UI_ACT_TRIGGERS:
+                st.swap_triggers = !st.swap_triggers;
+                net_log("swap_triggers -> %d", (int)st.swap_triggers);
+                config_save(&st);
                 break;
             case UI_ACT_MODE:
                 cycle_mode(&st);
@@ -325,15 +325,6 @@ int main(int argc, char **argv) {
             case UI_ACT_RECONNECT:
                 if (g_soc_ok)
                     do_reconnect(&st);
-                break;
-            case UI_ACT_WAKE:
-                /* The bridge wakes a sleeping tablet (KEYCODE_WAKEUP) when a new
-                 * session has no keyframe yet, so a fresh session is the wake. */
-                if (g_soc_ok) {
-                    do_reconnect(&st);
-                    if (st.connected)
-                        snprintf(st.status, sizeof(st.status), "waking tablet...");
-                }
                 break;
             case UI_ACT_DISCONNECT:
                 do_disconnect(&st);

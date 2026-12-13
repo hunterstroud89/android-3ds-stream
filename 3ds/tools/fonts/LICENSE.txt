@@ -1,0 +1,10 @@
+Inter (c) The Inter Project Authors; Noto Sans CJK (c) Google/Adobe.
+Both under the SIL Open Font License 1.1: https://openfontlicense.org
+Static instances/subsets built by tools/make_fonts.py.
+
+----------------------------------------------------------------------
+JetBrainsMono-Regular.ttf / JetBrainsMono-Bold.ttf: JetBrains Mono,
+Copyright 2020 The JetBrains Mono Project Authors
+(https://github.com/JetBrains/JetBrainsMono). Static subset instances made
+by tools/make_mono_font.py. Licensed under the SIL Open Font License,
+Version 1.1 (https://openfontlicense.org), the same licence text as above.

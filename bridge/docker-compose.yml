@@ -1,0 +1,18 @@
+# Runs alongside the existing y700 (ws-scrcpy) container.
+# Does not restart or remount USB for y700 — joins its localhost WS only.
+services:
+  a3ds-bridge:
+    build:
+      context: ..
+      dockerfile: bridge/Dockerfile
+    container_name: a3ds-bridge
+    network_mode: host
+    environment:
+      A3DS_LISTEN_HOST: "0.0.0.0"
+      A3DS_LISTEN_PORT: "8005"
+      A3DS_Y700_WS: "ws://127.0.0.1:8000"
+      A3DS_Y700_SERIAL: "${A3DS_Y700_SERIAL:-}"
+      A3DS_BITRATE: "2M"
+      A3DS_FPS: "30"
+      A3DS_AUDIO_RATE: "32728"
+    restart: unless-stopped

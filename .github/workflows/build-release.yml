@@ -1,0 +1,124 @@
+name: Build & Release
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: write
+
+jobs:
+  bridge-tests:
+    name: Bridge protocol tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install deps
+        run: pip install -r bridge/requirements.txt
+
+      - name: Run unit tests
+        env:
+          PYTHONPATH: shared/python:bridge/src
+        run: python -m pytest bridge/tests -q
+
+      - name: Host C protocol check
+        run: |
+          gcc -O2 -Wall -Wextra -o /tmp/test_protocol_c tests/test_protocol_c.c
+          /tmp/test_protocol_c
+
+  build-3ds:
+    name: Build .cia / .3dsx
+    runs-on: ubuntu-latest
+    container:
+      image: devkitpro/devkitarm:latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install 3DS libraries
+        run: |
+          set -eux
+          source /etc/profile.d/devkit-env.sh
+          dkp-pacman -Sy --noconfirm
+          dkp-pacman -S --noconfirm --needed \
+            libctru citro3d citro2d \
+            3ds-curl 3ds-mbedtls 3ds-zlib \
+            3dstools general-tools
+          command -v arm-none-eabi-gcc
+          command -v smdhtool
+          command -v 3dsxtool
+
+      - name: Install makerom + bannertool
+        run: |
+          set -eux
+          source /etc/profile.d/devkit-env.sh
+          apt-get update -qq
+          apt-get install -y -qq curl unzip ca-certificates
+          bash 3ds/scripts/install-cia-tools.sh "$DEVKITPRO/tools/bin"
+          command -v makerom
+          command -v bannertool
+
+      - name: Generate icon / banner assets
+        run: python3 3ds/assets/generate_assets.py
+
+      - name: Build android-3ds-stream.cia + .3dsx
+        working-directory: 3ds
+        run: |
+          set -eux
+          source /etc/profile.d/devkit-env.sh
+          export PATH="$DEVKITARM/bin:$DEVKITPRO/tools/bin:$PATH"
+          make clean || true
+          make -j"$(nproc)" all
+          test -f android-3ds-stream.cia
+          test -f android-3ds-stream.3dsx
+          test "$(basename android-3ds-stream.cia)" = "android-3ds-stream.cia"
+          ls -la android-3ds-stream.cia android-3ds-stream.3dsx android-3ds-stream.elf
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-3ds-stream-binaries
+          path: |
+            3ds/android-3ds-stream.cia
+            3ds/android-3ds-stream.3dsx
+
+  release:
+    name: GitHub Release
+    needs: [bridge-tests, build-3ds]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: android-3ds-stream-binaries
+          path: dist
+
+      - name: Verify stable CIA asset name
+        run: |
+          set -eux
+          ls -la dist/
+          # Exact name required for FBI QR / in-app updater:
+          # https://github.com/hunterstroud89/android-3ds-stream/releases/latest/download/android-3ds-stream.cia
+          test -f dist/android-3ds-stream.cia
+          test -f dist/android-3ds-stream.3dsx
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/android-3ds-stream.cia
+            dist/android-3ds-stream.3dsx
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

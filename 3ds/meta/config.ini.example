@@ -1,0 +1,6 @@
+host=192.168.1.100
+port=8005
+mode=0
+sound=1
+touchpad=0
+abxy_xbox=0

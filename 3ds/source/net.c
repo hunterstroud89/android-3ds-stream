@@ -1,0 +1,185 @@
+#include "app.h"
+
+#include <arpa/inet.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <malloc.h>
+#include <netinet/in.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+static u32 *SOC_buffer = NULL;
+static int g_sock = -1;
+static bool g_soc_owned = false;
+static uint8_t g_rx[A3DS_HEADER_SIZE + 65536];
+static uint32_t g_rx_len = 0;
+
+Result net_init(void) {
+    if (SOC_buffer)
+        return 0;
+    SOC_buffer = (u32 *)memalign(0x1000, 0x100000);
+    if (!SOC_buffer)
+        return -1;
+    Result ret = socInit(SOC_buffer, 0x100000);
+    if (R_FAILED(ret)) {
+        free(SOC_buffer);
+        SOC_buffer = NULL;
+        return ret;
+    }
+    g_soc_owned = true;
+    return 0;
+}
+
+void net_exit(void) {
+    net_disconnect();
+    if (g_soc_owned) {
+        socExit();
+        g_soc_owned = false;
+    }
+    if (SOC_buffer) {
+        free(SOC_buffer);
+        SOC_buffer = NULL;
+    }
+}
+
+static void set_nonblock(int fd) {
+    int flags = fcntl(fd, F_GETFL, 0);
+    if (flags >= 0)
+        fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+}
+
+Result net_connect(const char *host, uint16_t port) {
+    net_disconnect();
+    g_sock = socket(AF_INET, SOCK_STREAM, 0);
+    if (g_sock < 0)
+        return -1;
+
+    struct sockaddr_in addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(port);
+    if (inet_aton(host, &addr.sin_addr) == 0) {
+        /* try numeric only for v0.1 — DNS via getaddrinfo later */
+        close(g_sock);
+        g_sock = -1;
+        return -2;
+    }
+
+    /* Blocking connect with short timeout via nonblock + select */
+    set_nonblock(g_sock);
+    int rc = connect(g_sock, (struct sockaddr *)&addr, sizeof(addr));
+    if (rc < 0 && errno != EINPROGRESS) {
+        close(g_sock);
+        g_sock = -1;
+        return -3;
+    }
+
+    fd_set wset;
+    FD_ZERO(&wset);
+    FD_SET(g_sock, &wset);
+    struct timeval tv;
+    tv.tv_sec = 3;
+    tv.tv_usec = 0;
+    rc = select(g_sock + 1, NULL, &wset, NULL, &tv);
+    if (rc <= 0) {
+        close(g_sock);
+        g_sock = -1;
+        return -4;
+    }
+    int so_err = 0;
+    socklen_t sl = sizeof(so_err);
+    getsockopt(g_sock, SOL_SOCKET, SO_ERROR, &so_err, &sl);
+    if (so_err != 0) {
+        close(g_sock);
+        g_sock = -1;
+        return -5;
+    }
+    g_rx_len = 0;
+    return 0;
+}
+
+void net_disconnect(void) {
+    if (g_sock >= 0) {
+        close(g_sock);
+        g_sock = -1;
+    }
+    g_rx_len = 0;
+}
+
+bool net_is_connected(void) {
+    return g_sock >= 0;
+}
+
+Result net_send_packet(uint16_t type, const void *payload, uint32_t length) {
+    uint8_t hdr[A3DS_HEADER_SIZE];
+    if (g_sock < 0)
+        return -1;
+    if (!a3ds_pack_header(hdr, type, 0, length))
+        return -2;
+    ssize_t n = send(g_sock, hdr, A3DS_HEADER_SIZE, 0);
+    if (n != A3DS_HEADER_SIZE)
+        return -3;
+    if (length && payload) {
+        const uint8_t *p = (const uint8_t *)payload;
+        uint32_t left = length;
+        while (left) {
+            n = send(g_sock, p, left, 0);
+            if (n <= 0)
+                return -4;
+            p += n;
+            left -= (uint32_t)n;
+        }
+    }
+    return 0;
+}
+
+int net_poll_packet(uint16_t *type, uint8_t *payload, uint32_t cap, uint32_t *out_len) {
+    if (g_sock < 0)
+        return 0;
+
+    uint8_t tmp[4096];
+    ssize_t n = recv(g_sock, tmp, sizeof(tmp), 0);
+    if (n > 0) {
+        if (g_rx_len + (uint32_t)n > sizeof(g_rx))
+            g_rx_len = 0; /* overflow reset */
+        if (g_rx_len + (uint32_t)n <= sizeof(g_rx)) {
+            memcpy(g_rx + g_rx_len, tmp, (size_t)n);
+            g_rx_len += (uint32_t)n;
+        }
+    } else if (n == 0) {
+        net_disconnect();
+        return -1;
+    } else if (errno != EAGAIN && errno != EWOULDBLOCK) {
+        net_disconnect();
+        return -1;
+    }
+
+    if (g_rx_len < A3DS_HEADER_SIZE)
+        return 0;
+
+    a3ds_header_t hdr;
+    if (!a3ds_unpack_header(g_rx, &hdr)) {
+        /* resync */
+        memmove(g_rx, g_rx + 1, g_rx_len - 1);
+        g_rx_len--;
+        return 0;
+    }
+    uint32_t need = A3DS_HEADER_SIZE + hdr.length;
+    if (g_rx_len < need)
+        return 0;
+    if (hdr.length > cap) {
+        memmove(g_rx, g_rx + need, g_rx_len - need);
+        g_rx_len -= need;
+        return 0;
+    }
+    *type = hdr.type;
+    *out_len = hdr.length;
+    if (hdr.length)
+        memcpy(payload, g_rx + A3DS_HEADER_SIZE, hdr.length);
+    memmove(g_rx, g_rx + need, g_rx_len - need);
+    g_rx_len -= need;
+    return 1;
+}

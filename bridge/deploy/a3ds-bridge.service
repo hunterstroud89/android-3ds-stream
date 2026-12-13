@@ -1,0 +1,30 @@
+[Unit]
+Description=Android 3DS Stream bridge (3DS <-> y700 ws-scrcpy), LAN only
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=nobody
+Group=nogroup
+WorkingDirectory=/opt/a3ds-bridge
+Environment=PYTHONPATH=/opt/a3ds-bridge/vendor:/opt/a3ds-bridge/bridge/src:/opt/a3ds-bridge/shared/python
+Environment=A3DS_LISTEN_HOST=192.168.1.100
+Environment=A3DS_LISTEN_PORT=8005
+Environment=A3DS_Y700_WS=ws://127.0.0.1:8000
+Environment=A3DS_Y700_SERIAL=HA29DDZL
+Environment=A3DS_FFMPEG=/opt/a3ds-bridge/bin/ffmpeg
+Environment=A3DS_BITRATE=1500k
+Environment=A3DS_FPS=30
+ExecStart=/usr/bin/python3 -m a3ds_bridge.main
+Restart=always
+RestartSec=2
+Nice=10
+NoNewPrivileges=true
+StateDirectory=a3ds-bridge
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

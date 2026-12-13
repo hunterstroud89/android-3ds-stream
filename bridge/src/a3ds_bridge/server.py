@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import logging
 import struct
 import sys
@@ -22,9 +23,50 @@ from a3ds_protocol.framing import (  # noqa: E402
 from .config import BridgeConfig
 from .input_mapper import GamepadSession, parse_input_packet, touch_to_inject_msg
 from .transcoder import Transcoder, silence_pcm
-from .y700_client import Y700Client
+from .y700_client import Y700Client, parse_sps_size
 
 log = logging.getLogger("a3ds.server")
+
+MAX_PENDING_OUT = 192 * 1024  # drop video beyond this (slow Wi-Fi) until next keyframe
+
+
+def nal_type(nal: bytes) -> int:
+    off = 4 if nal[:4] == b"\x00\x00\x00\x01" else (3 if nal[:3] == b"\x00\x00\x01" else -1)
+    if off < 0 or len(nal) <= off:
+        return -1
+    return nal[off] & 0x1F
+
+
+_CONFIG: bytes = b""  # cached tablet SPS+PPS (Annex-B), shared by all sessions
+
+
+def _config_path(cfg: BridgeConfig) -> str:
+    return os.path.join(cfg.state_dir, "h264-config.bin")
+
+
+def load_config_cache(cfg: BridgeConfig) -> None:
+    global _CONFIG
+    try:
+        with open(_config_path(cfg), "rb") as f:
+            data = f.read()
+        if nal_type(data) == 7:
+            _CONFIG = data
+            log.info("loaded cached tablet SPS/PPS (%d bytes)", len(data))
+    except OSError:
+        pass
+
+
+def store_config(cfg: BridgeConfig, data: bytes) -> None:
+    global _CONFIG
+    if data == _CONFIG:
+        return
+    _CONFIG = data
+    try:
+        os.makedirs(cfg.state_dir, exist_ok=True)
+        with open(_config_path(cfg), "wb") as f:
+            f.write(data)
+    except OSError as e:
+        log.debug("cannot cache SPS/PPS: %s", e)
 
 
 class ClientSession:
@@ -37,12 +79,22 @@ class ClientSession:
         self.gamepad = GamepadSession()
         self.transcoder = Transcoder(cfg)
         self.y700: Optional[Y700Client] = None
-        self.wide = False
+        self.mode = 0
         self.mute = False
         self._closed = False
         self._bytes_out = 0
         self._frames = 0
         self._last_fps_t = time.monotonic()
+        self._stream_w = 1280
+        self._stream_h = 800
+        self._touch_down = False
+        self._touch_last = (0, 0)
+        self._last_report = b""
+        self._last_report_t = 0.0
+        self._need_key = True
+        self._synced = False  # tablet video: waiting for first IDR
+        self._pad_ready = False
+        self._tasks: list = []
 
     async def send_packet(self, ptype: int, payload: bytes = b"", flags: int = 0) -> None:
         if self._closed:
@@ -56,13 +108,16 @@ class ClientSession:
         peer = self.writer.get_extra_info("peername")
         log.info("3DS client connected: %s", peer)
         await self.send_packet(PacketType.HELLO, b"a3ds-bridge/0.1.2")
-        await self.transcoder.start(wide=False)
+        await self.transcoder.start(self.mode)
 
         self.y700 = Y700Client(self.cfg.y700_ws, self.cfg.y700_serial)
-        y700_task = asyncio.create_task(self._y700_loop())
-        video_task = asyncio.create_task(self._video_out_loop())
-        audio_task = asyncio.create_task(self._audio_loop())
-        telem_task = asyncio.create_task(self._telemetry_loop())
+        self._tasks = [
+            asyncio.create_task(self._y700_loop()),
+            asyncio.create_task(self._video_out_loop()),
+            asyncio.create_task(self._telemetry_loop()),
+        ]
+        if self.cfg.send_silence:
+            self._tasks.append(asyncio.create_task(self._audio_loop()))
 
         try:
             while not self._closed:
@@ -78,15 +133,17 @@ class ClientSession:
                     await self._handle(ptype, payload)
         except (asyncio.CancelledError, ConnectionResetError, BrokenPipeError):
             pass
+        except Exception as e:  # malformed frame etc.
+            log.warning("client error: %s", e)
         finally:
             self._closed = True
-            for t in (y700_task, video_task, audio_task, telem_task):
+            for t in self._tasks:
                 t.cancel()
             await self.transcoder.stop()
             if self.y700:
-                # destroy UHID device
                 try:
-                    await self.y700.send_control(self.gamepad.destroy_msg())
+                    if self._pad_ready:
+                        await self.y700.send_control(self.gamepad.destroy_msg())
                 except Exception:
                     pass
                 await self.y700.close()
@@ -97,37 +154,96 @@ class ClientSession:
                 pass
             log.info("3DS client disconnected: %s", peer)
 
+    # ---- tablet side -------------------------------------------------
+
     async def _y700_loop(self) -> None:
         assert self.y700 is not None
         while not self._closed:
             try:
                 await self.y700.connect()
-                await self.y700.send_control(self.gamepad.create_msg())
-                await self.y700.run_video(self._on_y700_video)
+                await self.y700.run_video(self._on_y700_video, self._on_y700_ready)
+                log.warning("y700 stream ended - reconnecting")
             except asyncio.CancelledError:
                 raise
             except Exception as e:
-                log.warning("y700 connection error: %s — retry in 2s", e)
-                await asyncio.sleep(2.0)
+                log.warning("y700 connection error: %s - retry in 2s", e)
+            self._pad_ready = False
+            self.y700.ready = False
+            await self.y700.close()
+            await asyncio.sleep(2.0)
+
+    async def _on_y700_ready(self) -> None:
+        self._synced = False
+        if not _CONFIG:
+            log.info("no cached SPS/PPS - asking tablet encoder for a config packet")
+            self._tasks.append(asyncio.create_task(self.y700.request_config()))
+        self._tasks.append(asyncio.create_task(self._create_pad()))
+
+    async def _create_pad(self) -> None:
+        # the web gateway also waits ~600 ms before creating the UHID device
+        await asyncio.sleep(0.7)
+        if self._closed or not self.y700 or not self.y700.ready:
+            return
+        await self.y700.send_control(self.gamepad.destroy_msg())
+        await self.y700.send_control(self.gamepad.create_msg())
+        self._pad_ready = True
+        self._last_report = b""
+        log.info("UHID gamepad created (id %d)", self.gamepad.hid_id)
 
     async def _on_y700_video(self, nal: bytes) -> None:
+        t = nal_type(nal)
+        if t == 7:
+            store_config(self.cfg, nal)
+            dims = parse_sps_size(nal)
+            if dims and dims != (self._stream_w, self._stream_h):
+                self._stream_w, self._stream_h = dims
+                log.info("tablet stream size %dx%d", *dims)
+            await self.transcoder.write_h264(nal)
+            return
+        if t == 5:
+            if not self._synced:
+                self._synced = True
+                log.info("tablet video: first IDR")
+            if _CONFIG:  # tablet never repeats SPS/PPS in band
+                await self.transcoder.write_h264(_CONFIG)
+        elif not self._synced:
+            return  # P-frame before any IDR: cannot decode
         await self.transcoder.write_h264(nal)
 
+    # ---- 3DS side ----------------------------------------------------
+
     async def _video_out_loop(self) -> None:
+        # (re)attach whenever the transcoder is restarted (mode change)
         try:
-            async for nal in self.transcoder.read_annex_b_chunks():
-                if self._closed:
-                    break
-                await self.send_packet(PacketType.VIDEO, nal)
-                self._frames += 1
+            while not self._closed:
+                proc_gen = self.transcoder.read_annex_b_chunks()
+                try:
+                    async for nal in proc_gen:
+                        if self._closed:
+                            return
+                        t = nal_type(nal)
+                        pending = self.writer.transport.get_write_buffer_size()
+                        if pending > MAX_PENDING_OUT:
+                            self._need_key = True
+                        if self._need_key:
+                            if t in (7, 8, 5):
+                                if t == 7 and pending <= MAX_PENDING_OUT // 2:
+                                    self._need_key = False
+                            else:
+                                continue
+                        await self.send_packet(PacketType.VIDEO, nal)
+                        if t in (1, 5):
+                            self._frames += 1
+                except AssertionError:
+                    pass
+                await asyncio.sleep(0.2)
         except asyncio.CancelledError:
             raise
         except Exception as e:
             log.debug("video out ended: %s", e)
 
     async def _audio_loop(self) -> None:
-        """Emit silence PCM at DSP rate until real audio is wired."""
-        # ~20ms of stereo s16le @ 32728 Hz
+        """Optional PCM silence (A3DS_SILENCE=1); real tablet audio is not wired yet."""
         frames = max(1, self.cfg.audio_rate // 50)
         chunk = silence_pcm(frames, self.cfg.audio_rate)
         try:
@@ -150,6 +266,7 @@ class ClientSession:
                 self._frames = 0
                 self._bytes_out = 0
                 self._last_fps_t = now
+                tablet_up = 1 if (self.y700 and self.y700.ready) else 0
                 payload = struct.pack(
                     "<IIIHHBB14s",
                     int(fps * 100),
@@ -157,8 +274,8 @@ class ClientSession:
                     self.cfg.audio_rate,
                     self.transcoder.width,
                     self.transcoder.height,
-                    1 if self.y700 else 0,
-                    0 if self.mute else 1,
+                    tablet_up,
+                    1 if (self.cfg.send_silence and not self.mute) else 0,
                     b"\x00" * 14,
                 )
                 await self.send_packet(PacketType.TELEMETRY, payload)
@@ -168,46 +285,59 @@ class ClientSession:
         except Exception:
             pass
 
+    async def _handle_input(self, payload: bytes) -> None:
+        y = self.y700
+        if not y or not y.ready:
+            return
+        try:
+            pkt = parse_input_packet(payload)
+        except ValueError:
+            return
+        if self._pad_ready:
+            msg = self.gamepad.input_from_packet(payload)
+            now = time.monotonic()
+            if msg != self._last_report or now - self._last_report_t > 1.0:
+                self._last_report = msg
+                self._last_report_t = now
+                await y.send_control(msg)
+        # absolute touch (bottom screen as a touchpad over the whole tablet)
+        if pkt["touchpad"]:
+            w, h = self._stream_w, self._stream_h
+            if pkt["touch_active"]:
+                x = pkt["touch_x"] * w // 320
+                yy = pkt["touch_y"] * h // 240
+                self._touch_last = (x, yy)
+                action = 2 if self._touch_down else 0
+                self._touch_down = True
+                await y.send_control(touch_to_inject_msg(action, x, yy, w, h))
+            elif self._touch_down:
+                self._touch_down = False
+                x, yy = self._touch_last
+                await y.send_control(touch_to_inject_msg(1, x, yy, w, h))
+        elif self._touch_down:
+            self._touch_down = False
+            x, yy = self._touch_last
+            await y.send_control(touch_to_inject_msg(1, x, yy, self._stream_w, self._stream_h))
+
     async def _handle(self, ptype: int, payload: bytes) -> None:
         if ptype == PacketType.INPUT:
-            if self.y700:
-                msg = self.gamepad.input_from_packet(payload)
-                await self.y700.send_control(msg)
-                # optional touchpad absolute touch from INPUT packet
-                try:
-                    pkt = parse_input_packet(payload)
-                except ValueError:
-                    return
-                if pkt["touchpad"] and pkt["touch_active"]:
-                    # map 320x240 touch to tablet 1600x2560-ish; use telemetry size later
-                    tw, th = 1600, 2560
-                    x = int(pkt["touch_x"] * tw / 320)
-                    y = int(pkt["touch_y"] * th / 240)
-                    await self.y700.send_control(
-                        touch_to_inject_msg(2, x, y, tw, th)
-                    )
+            await self._handle_input(payload)
         elif ptype == PacketType.TOUCH:
-            if self.y700 and len(payload) >= 12:
-                action = payload[0]
-                x = int.from_bytes(payload[2:4], "little")
-                y = int.from_bytes(payload[4:6], "little")
-                pressure = int.from_bytes(payload[6:8], "little")
-                sw = int.from_bytes(payload[8:10], "little") or 1600
-                sh = int.from_bytes(payload[10:12], "little") or 2560
-                await self.y700.send_control(
-                    touch_to_inject_msg(action, x, y, sw, sh, pressure)
-                )
+            pass  # absolute touch is derived from INPUT with real stream dimensions
         elif ptype == PacketType.CONTROL and payload:
             opcode = payload[0]
             arg0 = payload[1] if len(payload) > 1 else 0
-            if opcode == 0:  # set video mode
-                self.wide = arg0 == 2
-                await self.transcoder.start(wide=self.wide)
+            if opcode == 0:  # set video mode: 0 Fit, 1 Fill, 2 Wide
+                if arg0 != self.mode:
+                    self.mode = arg0 if arg0 in (0, 1, 2) else 0
+                    self._need_key = True
+                    await self.transcoder.start(self.mode)
             elif opcode == 1:  # mute
                 self.mute = bool(arg0)
 
 
 async def run_server(cfg: BridgeConfig) -> None:
+    load_config_cache(cfg)
     async def _on_client(
         reader: asyncio.StreamReader, writer: asyncio.StreamWriter
     ) -> None:

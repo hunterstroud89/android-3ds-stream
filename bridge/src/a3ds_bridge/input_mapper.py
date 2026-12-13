@@ -61,7 +61,7 @@ def parse_input_packet(payload: bytes) -> dict:
 
 
 class GamepadSession:
-    def __init__(self, hid_id: int = HID_ID_GAMEPAD_FIRST) -> None:
+    def __init__(self, hid_id: int = 4) -> None:
         self.hid_id = hid_id
         self.created = False
 
@@ -102,18 +102,18 @@ def touch_to_inject_msg(
     screen_w: int,
     screen_h: int,
     pressure: int = 1024,
+    pointer_id: int = 7,
 ) -> bytes:
-    """scrcpy TYPE_INJECT_TOUCH_EVENT = 2."""
-    # action: 0 up, 1 down, 2 move — map to Android MotionEvent
-    # AMOTION_EVENT_ACTION_DOWN=0, UP=1, MOVE=2
-    android_action = {1: 0, 0: 1, 2: 2}.get(action, 2)
-    pressure_u16 = max(0, min(0xFFFF, int(pressure * 0xFFFF / 1024))) if android_action != 1 else 0
-    buf = bytearray()
-    buf.append(2)  # INJECT_TOUCH_EVENT
-    buf.append(android_action)
-    buf += struct.pack(">Q", 0xFFFFFFFFFFFFFFFF)  # pointer id (-1 as u64 in scrcpy)
-    buf += struct.pack(">ii", x, y)
-    buf += struct.pack(">HH", screen_w, screen_h)
-    buf += struct.pack(">H", pressure_u16)  # half-float approx as raw u16 pressure slot
-    buf += struct.pack(">II", 0, 0)  # actionButton, buttons
-    return bytes(buf)
+    """ws-scrcpy TouchControlMessage (type 2), 29 bytes, big-endian.
+
+    action is an Android MotionEvent action: 0 DOWN, 1 UP, 2 MOVE.
+    pressure is 0..1024 (scaled to the 0..0xFFFF the server expects).
+    Layout: type u8, action u8, pointerId u64, x u32, y u32, screenW u16,
+    screenH u16, pressure u16, buttons u32 (+1 pad byte, as the web client sends).
+    """
+    p = max(0, min(0xFFFF, int(pressure * 0xFFFF / 1024)))
+    if action == 1:
+        p = 0
+    x = max(0, min(screen_w - 1, int(x)))
+    y = max(0, min(screen_h - 1, int(y)))
+    return struct.pack(">BBQIIHHHI", 2, action, pointer_id, x, y, screen_w, screen_h, p, 0) + b"\x00"

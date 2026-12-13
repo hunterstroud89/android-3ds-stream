@@ -70,6 +70,7 @@ void input_poll_and_send(app_state_t *st);
 /* ui.c — software-rendered, see gfx2d.h */
 void ui_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 bool video_active(void);
+bool video_parse_sps(const uint8_t *nal, size_t len, uint32_t *w, uint32_t *h);
 void ui_init(void);
 void ui_draw(app_state_t *st);
 int ui_handle_touch(app_state_t *st, touchPosition touch, bool pressed);

@@ -22,6 +22,7 @@ typedef struct {
     bool touchpad;
     bool abxy_xbox;
     bool connected;
+    bool connecting; /* a net_connect() is in flight */
     float fps;
     uint32_t bitrate_bps;
     bool audio_active;
@@ -80,18 +81,23 @@ bool video_parse_sps(const uint8_t *nal, size_t len, uint32_t *w, uint32_t *h);
 void ui_init(void);
 void ui_draw(app_state_t *st);
 int ui_handle_touch(app_state_t *st, touchPosition touch, bool pressed);
+/* Menu / overlay state (the quick menu floats over the bottom screen) */
+bool ui_menu_is_open(void);
+void ui_menu_set(bool open);
 /* Returns UI action codes */
 enum {
     UI_ACT_NONE = 0,
     UI_ACT_MODE,
     UI_ACT_SOUND,
-    UI_ACT_TOUCHPAD,
+    UI_ACT_TOUCHPAD,      /* enter full-screen touchpad */
+    UI_ACT_TOUCHPAD_EXIT, /* Back pill in touchpad mode */
     UI_ACT_ABXY,
     UI_ACT_RECONNECT,
-    UI_ACT_UPDATE,
+    UI_ACT_WAKE,
+    UI_ACT_DISCONNECT,
+    UI_ACT_MENU,          /* battery pill tapped */
     UI_ACT_EXIT,
-    UI_ACT_INSTALL_UPDATE,
-    UI_ACT_DISMISS_UPDATE
+    UI_ACT_INSTALL_UPDATE
 };
 
 /* updater.c — uses shared soc; libcurl + mbedTLS */

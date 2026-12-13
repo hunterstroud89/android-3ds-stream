@@ -6,6 +6,8 @@
 
 #include <curl/curl.h>
 
+#include "power.h"
+
 bool g_irrst_ok = false;
 static bool g_am_ok = false;
 static bool g_curl_ok = false;
@@ -23,12 +25,17 @@ static void apply_telemetry(app_state_t *st, const uint8_t *p, uint32_t len) {
     st->connected = p[16] != 0;
 }
 
+static void present(app_state_t *st);
+
 static void do_reconnect(app_state_t *st) {
     net_disconnect();
     video_reset();
     st->connected = false;
+    st->connecting = true;
     snprintf(st->status, sizeof(st->status), "connecting...");
+    present(st); /* show "Connecting..." before the (blocking) connect */
     Result r = net_connect(st->host, st->port);
+    st->connecting = false;
     if (R_SUCCEEDED(r)) {
         st->connected = true;
         snprintf(st->status, sizeof(st->status), "connected");
@@ -103,12 +110,39 @@ static void do_install_update(app_state_t *st) {
     }
 }
 
+static void do_disconnect(app_state_t *st) {
+    net_disconnect();
+    video_reset();
+    st->connected = false;
+    st->connecting = false;
+    snprintf(st->status, sizeof(st->status), "disconnected");
+}
+
+/* Fit -> Wide -> Zoom -> Fit */
+static void cycle_mode(app_state_t *st) {
+    switch (st->mode) {
+    case UI_MODE_FIT: st->mode = UI_MODE_WIDE; break;
+    case UI_MODE_WIDE: st->mode = UI_MODE_FILL; break;
+    default: st->mode = UI_MODE_FIT; break;
+    }
+    video_set_mode(st->mode);
+    net_log("mode -> %d", (int)st->mode);
+    if (net_is_connected()) {
+        uint8_t ctrl[8] = {0};
+        ctrl[0] = A3DS_CTRL_SET_MODE;
+        ctrl[1] = (uint8_t)st->mode;
+        net_send_packet(A3DS_PKT_CONTROL, ctrl, sizeof(ctrl));
+    }
+    config_save(st);
+}
+
 static void boot_msg(const char *what, Result r) {
     if (R_FAILED(r))
         ui_log("%s init failed: %08lX", what, (unsigned long)r);
 }
 
 static void present(app_state_t *st) {
+    power_poll();
     ui_draw(st);
     gfxFlushBuffers();
     gfxSwapBuffers();
@@ -126,6 +160,7 @@ int main(int argc, char **argv) {
 
     app_state_t st;
     config_load(&st);
+    st.touchpad = false; /* touchpad is a screen you enter, never a boot state */
     ui_init();
     snprintf(st.status, sizeof(st.status), "starting...");
     present(&st);
@@ -141,9 +176,8 @@ int main(int argc, char **argv) {
     r = cfguInit();
     boot_msg("cfgu", r);
     bool cfgu_ok = R_SUCCEEDED(r);
-    r = ptmuInit();
+    r = power_init(); /* ptmu: real battery level + charge state */
     boot_msg("ptmu", r);
-    bool ptmu_ok = R_SUCCEEDED(r);
 
     r = amInit();
     g_am_ok = R_SUCCEEDED(r);
@@ -183,12 +217,21 @@ int main(int argc, char **argv) {
         do_reconnect(&st);
 
     bool touch_was = false;
+    bool tp_hold = false; /* finger that tapped "Touchpad" must lift before it drives the tablet */
 
     while (aptMainLoop() && !st.quit) {
         hidScanInput();
         u32 down = hidKeysDown();
-        if (down & KEY_START)
+        u32 held_keys = hidKeysHeld();
+        if ((down & KEY_START) && (held_keys & KEY_L) && (held_keys & KEY_R))
             st.quit = true;
+        else if (down & KEY_START)
+            ui_menu_set(!ui_menu_is_open());
+        if ((down & KEY_B) && ui_menu_is_open())
+            ui_menu_set(false);
+        if ((down & KEY_SELECT) && !ui_menu_is_open())
+            cycle_mode(&st);
+        power_poll();
 
         touchPosition touch;
         hidTouchRead(&touch);
@@ -196,17 +239,11 @@ int main(int argc, char **argv) {
         if (touching && !touch_was) {
             int act = ui_handle_touch(&st, touch, true);
             switch (act) {
+            case UI_ACT_MENU:
+                ui_menu_set(true);
+                break;
             case UI_ACT_MODE:
-                st.mode = (ui_video_mode_t)(((int)st.mode + 1) % 3);
-                video_set_mode(st.mode);
-                net_log("mode -> %d", (int)st.mode);
-                if (net_is_connected()) {
-                    uint8_t ctrl[8] = {0};
-                    ctrl[0] = A3DS_CTRL_SET_MODE;
-                    ctrl[1] = (uint8_t)st.mode;
-                    net_send_packet(A3DS_PKT_CONTROL, ctrl, sizeof(ctrl));
-                }
-                config_save(&st);
+                cycle_mode(&st);
                 break;
             case UI_ACT_SOUND:
                 st.sound_on = !st.sound_on;
@@ -214,8 +251,11 @@ int main(int argc, char **argv) {
                 config_save(&st);
                 break;
             case UI_ACT_TOUCHPAD:
-                st.touchpad = !st.touchpad;
-                config_save(&st);
+                st.touchpad = true;
+                tp_hold = true;
+                break;
+            case UI_ACT_TOUCHPAD_EXIT:
+                st.touchpad = false; /* before input_poll_and_send: no tap leaks to the tablet */
                 break;
             case UI_ACT_ABXY:
                 st.abxy_xbox = !st.abxy_xbox;
@@ -225,15 +265,20 @@ int main(int argc, char **argv) {
                 if (g_soc_ok)
                     do_reconnect(&st);
                 break;
-            case UI_ACT_UPDATE:
-                if (g_soc_ok && g_curl_ok)
-                    launch_update_check(&st);
+            case UI_ACT_WAKE:
+                /* The bridge wakes a sleeping tablet (KEYCODE_WAKEUP) when a new
+                 * session has no keyframe yet, so a fresh session is the wake. */
+                if (g_soc_ok) {
+                    do_reconnect(&st);
+                    if (st.connected)
+                        snprintf(st.status, sizeof(st.status), "waking tablet...");
+                }
+                break;
+            case UI_ACT_DISCONNECT:
+                do_disconnect(&st);
                 break;
             case UI_ACT_INSTALL_UPDATE:
                 do_install_update(&st);
-                break;
-            case UI_ACT_DISMISS_UPDATE:
-                st.offer_update = false;
                 break;
             case UI_ACT_EXIT:
                 st.quit = true;
@@ -243,6 +288,8 @@ int main(int argc, char **argv) {
             }
         }
         touch_was = touching;
+        if (!touching)
+            tp_hold = false;
 
         /* Network receive */
         if (net_is_connected()) {
@@ -270,7 +317,14 @@ int main(int argc, char **argv) {
                 st.connected = false;
                 snprintf(st.status, sizeof(st.status), "disconnected");
             }
-            input_poll_and_send(&st);
+            {
+                /* menu taps must not reach the tablet through touchpad mode */
+                bool tp = st.touchpad;
+                if (ui_menu_is_open() || tp_hold)
+                    st.touchpad = false;
+                input_poll_and_send(&st);
+                st.touchpad = tp;
+            }
         } else {
             st.connected = false;
         }
@@ -291,8 +345,7 @@ int main(int argc, char **argv) {
     if (g_curl_ok)
         curl_global_cleanup();
 
-    if (ptmu_ok)
-        ptmuExit();
+    power_exit();
     if (cfgu_ok)
         cfguExit();
     if (g_irrst_ok)

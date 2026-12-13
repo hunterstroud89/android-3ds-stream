@@ -143,3 +143,44 @@ void g2d_fit_text(char *out, size_t cap, const char *str, int max_px, int scale)
     out[max_chars - 1] = '.';
     out[max_chars] = 0;
 }
+
+void g2d_vgrad(const g2d_surf_t *s, int x, int y, int w, int h, uint32_t top, uint32_t bottom) {
+    int x0 = x < 0 ? 0 : x;
+    int x1 = x + w > s->w ? s->w : x + w;
+    int y0 = y < 0 ? 0 : y;
+    int y1 = y + h > s->h ? s->h : y + h;
+    if (x0 >= x1 || y0 >= y1)
+        return;
+    uint8_t lut[240][3];
+    for (int cy = y0; cy < y1; cy++) {
+        uint32_t c = lerp_rgb(top, bottom, cy - y, h - 1);
+        lut[cy][0] = c & 0xFF;
+        lut[cy][1] = (c >> 8) & 0xFF;
+        lut[cy][2] = (c >> 16) & 0xFF;
+    }
+    for (int cx = x0; cx < x1; cx++) {
+        u8 *p = s->fb + ((size_t)cx * s->h + (s->h - y1)) * 3;
+        for (int cy = y1 - 1; cy >= y0; cy--) { /* memory runs bottom-up */
+            p[0] = lut[cy][0];
+            p[1] = lut[cy][1];
+            p[2] = lut[cy][2];
+            p += 3;
+        }
+    }
+}
+
+void g2d_circle(const g2d_surf_t *s, int cx, int cy, int r, uint32_t rgb) {
+    for (int dy = -r; dy <= r; dy++) {
+        float f = (float)(r * r) - (float)(dy * dy) + (float)r * 0.5f;
+        if (f < 0)
+            continue;
+        int dx = (int)sqrtf(f);
+        g2d_rect(s, cx - dx, cy + dy, 2 * dx + 1, 1, rgb);
+    }
+}
+
+void g2d_dim(const g2d_surf_t *s, int num256) {
+    size_t n = (size_t)s->w * s->h * 3;
+    for (size_t i = 0; i < n; i++)
+        s->fb[i] = (u8)((s->fb[i] * num256) >> 8);
+}

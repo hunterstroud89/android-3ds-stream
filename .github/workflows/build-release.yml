@@ -39,25 +39,31 @@ jobs:
     runs-on: ubuntu-latest
     container:
       image: devkitpro/devkitarm:latest
-    # GitHub runs container steps with `sh` by default; force bash for `source`/arrays.
+    # GitHub runs container steps with `sh` by default; force bash.
     defaults:
       run:
         shell: bash
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install 3DS libraries
+      # Skip dkp-pacman entirely: pkg.devkitpro.org often 403s GitHub Actions.
+      # devkitpro/devkitarm:latest already ships libctru, citro2d/3d, 3ds-curl,
+      # 3ds-mbedtls, 3ds-zlib, smdhtool, and 3dsxtool.
+      - name: Verify preinstalled 3DS toolchain
         run: |
           set -eux
           . /etc/profile.d/devkit-env.sh
-          dkp-pacman -Sy --noconfirm
-          dkp-pacman -S --noconfirm --needed \
-            libctru citro3d citro2d \
-            3ds-curl 3ds-mbedtls 3ds-zlib \
-            3dstools general-tools
+          export PATH="$DEVKITARM/bin:$DEVKITPRO/tools/bin:$PATH"
           command -v arm-none-eabi-gcc
           command -v smdhtool
           command -v 3dsxtool
+          test -f "$DEVKITPRO/libctru/lib/libctru.a"
+          test -f "$DEVKITPRO/libctru/lib/libcitro2d.a"
+          test -f "$DEVKITPRO/libctru/lib/libcitro3d.a"
+          test -f "$DEVKITPRO/portlibs/3ds/lib/libcurl.a"
+          test -f "$DEVKITPRO/portlibs/3ds/lib/libmbedtls.a"
+          test -f "$DEVKITPRO/portlibs/3ds/lib/libz.a"
+          echo "preinstalled toolchain OK (no dkp-pacman needed)"
 
       - name: Install makerom + bannertool
         run: |

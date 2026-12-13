@@ -26,6 +26,14 @@ typedef struct {
     uint32_t bitrate_bps;
     bool audio_active;
     char status[64];
+    /* Boot / subsystem diagnostics (shown on bottom screen; never crash). */
+    char boot_log[192];
+    bool soc_ok;
+    bool audio_ok;
+    bool mvd_ok;
+    Result soc_rc;
+    Result audio_rc;
+    Result mvd_rc;
     bool update_available;
     char update_tag[32];
     char update_url[256];
@@ -48,16 +56,19 @@ Result net_send_packet(uint16_t type, const void *payload, uint32_t length);
 /* Non-blocking poll; returns 1 if a full packet was read into type/payload. */
 int net_poll_packet(uint16_t *type, uint8_t *payload, uint32_t cap, uint32_t *out_len);
 
-/* video.c */
+/* video.c — MVD is lazy-inited on first NAL; never fatal at boot. */
 Result video_init(void);
 void video_exit(void);
 void video_set_mode(ui_video_mode_t mode);
+bool video_mvd_ready(void);
+Result video_mvd_result(void);
 void video_feed_nal(const uint8_t *data, uint32_t length);
 void video_present(void);
 
-/* audio.c */
+/* audio.c — ndspInit failure (missing dspfirm.cdc) is non-fatal. */
 Result audio_init(void);
 void audio_exit(void);
+bool audio_ready(void);
 void audio_set_enabled(bool on);
 void audio_feed_pcm(const int16_t *samples, uint32_t nbytes);
 

@@ -29,7 +29,11 @@ APP_ICON		:=	meta/icon.png
 
 APP_VERSION_MAJOR	:=	0
 APP_VERSION_MINOR	:=	1
-APP_VERSION_MICRO	:=	0
+APP_VERSION_MICRO	:=	1
+
+# Title ID = 00040000 | (UNIQUE_ID << 8) → 0004000000A3D500
+UNIQUE_ID		:=	0xA3D50
+PRODUCT_CODE	:=	CTR-P-A3DS
 
 BANNER_IMAGE	:=	meta/banner.png
 BANNER_AUDIO	:=	meta/banner.wav
@@ -51,7 +55,7 @@ CXXFLAGS	:= $(CFLAGS) -fno-rtti -fno-exceptions -std=gnu++11
 ASFLAGS	:=	-g $(ARCH)
 LDFLAGS	=	-specs=3dsx.specs -g $(ARCH) -Wl,-Map,$(notdir $*.map)
 
-LIBS	:= -lcurl -lmbedtls -lmbedx509 -lmbedcrypto -lz -lcitro2d -lcitro3d -lctru -lm
+LIBS	:= -lcurl -lmbedtls -lmbedx509 -lmbedcrypto -lz -lctru -lm
 
 #---------------------------------------------------------------------------------
 # list of directories containing libraries, this must be the top level containing
@@ -158,6 +162,9 @@ $(OUTPUT).cia: $(OUTPUT).elf $(OUTPUT).smdh $(DEPSDIR)/banner.bnr $(TOPDIR)/$(RS
 	@echo "makerom -> $(notdir $@)"
 	@makerom -f cia -o $@ -rsf $(TOPDIR)/$(RSF_FILE) -target t -exefslogo \
 		-elf $(OUTPUT).elf -icon $(OUTPUT).smdh -banner $(DEPSDIR)/banner.bnr \
+		-DAPP_TITLE="$(APP_TITLE)" \
+		-DAPP_PRODUCT_CODE="$(PRODUCT_CODE)" \
+		-DAPP_UNIQUE_ID="$(UNIQUE_ID)" \
 		-major $(APP_VERSION_MAJOR) -minor $(APP_VERSION_MINOR) -micro $(APP_VERSION_MICRO)
 	@ls -la $@
 

@@ -125,7 +125,7 @@ Result updater_check(update_info_t *out) {
 
     dynbuf_t buf = {0};
     struct curl_slist *headers = NULL;
-    headers = curl_slist_append(headers, "User-Agent: android-3ds-stream/0.1.0");
+    headers = curl_slist_append(headers, "User-Agent: android-3ds-stream/" APP_VERSION);
     headers = curl_slist_append(headers, "Accept: application/vnd.github+json");
 
     curl_easy_setopt(curl, CURLOPT_URL, GH_API_LATEST);
@@ -186,7 +186,7 @@ Result updater_download_and_install(const char *cia_url, int *progress_out) {
 
     dl_ctx_t ctx = {.fp = fp, .progress = progress_out, .total = 0};
     struct curl_slist *headers = NULL;
-    headers = curl_slist_append(headers, "User-Agent: android-3ds-stream/0.1.0");
+    headers = curl_slist_append(headers, "User-Agent: android-3ds-stream/" APP_VERSION);
     headers = curl_slist_append(headers, "Accept: application/octet-stream");
 
     curl_easy_setopt(curl, CURLOPT_URL, cia_url);

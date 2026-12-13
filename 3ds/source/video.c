@@ -2,7 +2,12 @@
 
 #include <string.h>
 
-/* New 3DS MVD hardware H.264 decode → top screen BGR565 */
+/* New 3DS MVD hardware H.264 decode → top screen BGR565.
+ *
+ * mvdstdInit is deferred until the first video NAL arrives so launching the
+ * app (update check, settings) cannot crash or hang in MVD. Failure is
+ * recorded and shown on the bottom screen — never abort/svcBreak.
+ */
 
 static bool g_inited = false;
 static ui_video_mode_t g_mode = UI_MODE_FIT;
@@ -12,28 +17,53 @@ static size_t g_inbuf_size = 0x100000;
 static size_t g_outbuf_size = 800 * 240 * 2;
 static MVDSTD_Config g_mvdcfg;
 static bool g_mvd_ok = false;
+static bool g_mvd_tried = false;
+static Result g_mvd_rc = 0;
 static bool g_wide = false;
 
 Result video_init(void) {
     if (g_inited)
         return 0;
 
+    /* Allocate decode buffers up front; do NOT call mvdstdInit yet. */
     g_inbuf = (u8 *)linearMemAlign(g_inbuf_size, 0x40);
     g_outbuf = (u8 *)linearMemAlign(g_outbuf_size, 0x40);
-    if (!g_inbuf || !g_outbuf)
+    if (!g_inbuf || !g_outbuf) {
+        if (g_inbuf) {
+            linearFree(g_inbuf);
+            g_inbuf = NULL;
+        }
+        if (g_outbuf) {
+            linearFree(g_outbuf);
+            g_outbuf = NULL;
+        }
         return -1;
-
-    /* Prefer physical addresses in the 0x30* linear range (New 3DS). */
-    Result ret = mvdstdInit(MVDMODE_VIDEOPROCESSING, MVD_INPUT_H264,
-                            MVD_OUTPUT_BGR565, MVD_DEFAULT_WORKBUF_SIZE, NULL);
-    g_mvd_ok = R_SUCCEEDED(ret);
-    if (g_mvd_ok) {
-        mvdstdGenerateDefaultConfig(&g_mvdcfg, 240, 400, 240, 400,
-                                    NULL, (u32 *)g_outbuf, (u32 *)g_outbuf);
     }
 
     g_inited = true;
     return 0;
+}
+
+static Result video_ensure_mvd(void) {
+    if (g_mvd_ok)
+        return 0;
+    if (g_mvd_tried)
+        return g_mvd_rc;
+    if (!g_inited || !g_inbuf || !g_outbuf)
+        return -1;
+
+    g_mvd_tried = true;
+
+    /* New 3DS clock/L2 already requested in main; MVD prefers that order. */
+    g_mvd_rc = mvdstdInit(MVDMODE_VIDEOPROCESSING, MVD_INPUT_H264,
+                          MVD_OUTPUT_BGR565, MVD_DEFAULT_WORKBUF_SIZE, NULL);
+    g_mvd_ok = R_SUCCEEDED(g_mvd_rc);
+    if (g_mvd_ok) {
+        int w = g_wide ? 800 : 400;
+        mvdstdGenerateDefaultConfig(&g_mvdcfg, 240, w, 240, w,
+                                    NULL, (u32 *)g_outbuf, (u32 *)g_outbuf);
+    }
+    return g_mvd_rc;
 }
 
 void video_exit(void) {
@@ -43,6 +73,7 @@ void video_exit(void) {
         mvdstdExit();
         g_mvd_ok = false;
     }
+    g_mvd_tried = false;
     if (g_inbuf) {
         linearFree(g_inbuf);
         g_inbuf = NULL;
@@ -63,6 +94,14 @@ void video_set_mode(ui_video_mode_t mode) {
         mvdstdGenerateDefaultConfig(&g_mvdcfg, 240, w, 240, w,
                                     NULL, (u32 *)g_outbuf, (u32 *)g_outbuf);
     }
+}
+
+bool video_mvd_ready(void) {
+    return g_mvd_ok;
+}
+
+Result video_mvd_result(void) {
+    return g_mvd_rc;
 }
 
 static const u8 *find_start_code(const u8 *p, const u8 *end, int *sc_len) {
@@ -88,7 +127,7 @@ static void process_one_nal(const u8 *nal, size_t nal_size) {
     const u8 *src = nal;
     size_t sz = nal_size;
     if (sz >= 4 && nal[0] == 0 && nal[1] == 0 && nal[2] == 0 && nal[3] == 1) {
-        src = nal + 1; /* convert 4-byte to 3-byte start code in place via copy */
+        src = nal + 1; /* convert 4-byte to 3-byte start code via copy */
         sz = nal_size - 1;
     }
 
@@ -102,13 +141,20 @@ static void process_one_nal(const u8 *nal, size_t nal_size) {
         return;
 
     u8 *fb = gfxGetFramebuffer(GFX_TOP, GFX_LEFT, NULL, NULL);
+    if (!fb)
+        return;
     g_mvdcfg.physaddr_outdata0 = osConvertVirtToPhys(fb);
     mvdstdRenderVideoFrame(&g_mvdcfg, true);
 }
 
 void video_feed_nal(const uint8_t *data, uint32_t length) {
-    if (!data || length < 4)
+    if (!data || length < 4 || !g_inited)
         return;
+
+    if (!g_mvd_ok) {
+        if (R_FAILED(video_ensure_mvd()))
+            return;
+    }
 
     const u8 *end = data + length;
     int sc0 = 0;

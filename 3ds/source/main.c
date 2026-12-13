@@ -9,6 +9,24 @@
 static PrintConsole g_bottom;
 static uint8_t g_payload[256 * 1024];
 
+static void boot_paint(const char *line) {
+    printf("\x1b[2J\x1b[1;1H");
+    printf(" NUC STREAM  v%s\n", APP_VERSION);
+    printf(" --------------------------\n");
+    printf(" %s\n", line ? line : "");
+    gfxFlushBuffers();
+    gfxSwapBuffers();
+    gspWaitForVBlank();
+}
+
+static void boot_log_append(app_state_t *st, const char *msg) {
+    size_t n = strlen(st->boot_log);
+    if (n + 1 >= sizeof(st->boot_log))
+        return;
+    snprintf(st->boot_log + n, sizeof(st->boot_log) - n, "%s%s",
+             n ? " | " : "", msg);
+}
+
 static void apply_telemetry(app_state_t *st, const uint8_t *p, uint32_t len) {
     if (len < 18)
         return;
@@ -20,9 +38,18 @@ static void apply_telemetry(app_state_t *st, const uint8_t *p, uint32_t len) {
 }
 
 static void do_reconnect(app_state_t *st) {
+    if (!st->soc_ok) {
+        snprintf(st->status, sizeof(st->status), "soc unavailable");
+        return;
+    }
     net_disconnect();
     st->connected = false;
     snprintf(st->status, sizeof(st->status), "connecting...");
+    ui_draw(st);
+    gfxFlushBuffers();
+    gfxSwapBuffers();
+    gspWaitForVBlank();
+
     Result r = net_connect(st->host, st->port);
     if (R_SUCCEEDED(r)) {
         st->connected = true;
@@ -32,16 +59,23 @@ static void do_reconnect(app_state_t *st) {
         ctrl[1] = (uint8_t)st->mode;
         net_send_packet(A3DS_PKT_CONTROL, ctrl, sizeof(ctrl));
     } else {
-        snprintf(st->status, sizeof(st->status), "connect failed (%08lX)", (unsigned long)r);
+        snprintf(st->status, sizeof(st->status), "connect failed (%08lX)",
+                 (unsigned long)r);
     }
 }
 
 /*
  * Launch-time update check: runs once at startup against GitHub Releases.
- * Fails gracefully when offline or already on latest. If a newer tag exists,
- * offers Install on the bottom screen before/while streaming.
+ * Main-thread stack is 256 KiB (RSF StackSize) — enough for mbedTLS.
+ * Fails soft when offline / TLS / JSON issues.
  */
 static void launch_update_check(app_state_t *st) {
+    if (!st->soc_ok) {
+        snprintf(st->status, sizeof(st->status), "update skipped (no soc)");
+        st->offer_update = false;
+        return;
+    }
+
     snprintf(st->status, sizeof(st->status), "checking updates...");
     ui_draw(st);
     gfxFlushBuffers();
@@ -71,7 +105,7 @@ static void launch_update_check(app_state_t *st) {
 }
 
 static void do_install_update(app_state_t *st) {
-    if (!st->update_url[0])
+    if (!st->update_url[0] || !st->soc_ok)
         return;
     st->offer_update = false;
     st->update_progress = 0;
@@ -82,10 +116,12 @@ static void do_install_update(app_state_t *st) {
 
     Result r = updater_download_and_install(st->update_url, &st->update_progress);
     if (R_SUCCEEDED(r)) {
-        snprintf(st->status, sizeof(st->status), "installed %s — reboot app", st->update_tag);
+        snprintf(st->status, sizeof(st->status), "installed %s — reboot app",
+                 st->update_tag);
         st->update_progress = 100;
     } else {
-        snprintf(st->status, sizeof(st->status), "update failed (%08lX)", (unsigned long)r);
+        snprintf(st->status, sizeof(st->status), "update failed (%08lX)",
+                 (unsigned long)r);
         st->update_progress = -1;
         st->offer_update = true; /* allow retry */
     }
@@ -95,35 +131,96 @@ int main(int argc, char **argv) {
     (void)argc;
     (void)argv;
 
+    /* --- Frame 1: graphics + visible boot screen BEFORE anything risky --- */
     gfxInitDefault();
     gfxSetWide(false);
+    osSetSpeedupEnable(true); /* New 3DS 804 MHz before MVD/network work */
     consoleInit(GFX_BOTTOM, &g_bottom);
+    boot_paint("booting...");
 
-    aptInit();
-    amInit();
-    hidInit();
-    irrstInit();
-    cfguInit();
-    ptmuInit();
-
-    curl_global_init(CURL_GLOBAL_DEFAULT);
+    /* Optional services — each failure is logged, never abort.
+     * apt/fs/hid are already up via libctru __appInit before main(). */
+    boot_paint("init: am / irrst / cfg / ptm");
+    Result am_rc = amInit();
+    Result ir_rc = irrstInit();
+    Result cfg_rc = cfguInit();
+    Result ptm_rc = ptmuInit();
 
     app_state_t st;
     config_load(&st);
+    st.soc_ok = false;
+    st.audio_ok = false;
+    st.mvd_ok = false;
+    st.soc_rc = 0;
+    st.audio_rc = 0;
+    st.mvd_rc = 0;
+    st.boot_log[0] = 0;
+
+    if (R_FAILED(am_rc))
+        boot_log_append(&st, "am!");
+    if (R_FAILED(ir_rc))
+        boot_log_append(&st, "irrst!");
+    if (R_FAILED(cfg_rc))
+        boot_log_append(&st, "cfg!");
+    if (R_FAILED(ptm_rc))
+        boot_log_append(&st, "ptm!");
+
     ui_init();
 
-    Result r = net_init();
-    if (R_FAILED(r)) {
-        printf("socInit failed: %08lX\n", (unsigned long)r);
+    /* soc BEFORE curl — libcurl on 3DS needs the socket sysmodule. */
+    boot_paint("init: soc");
+    st.soc_rc = net_init();
+    st.soc_ok = R_SUCCEEDED(st.soc_rc);
+    if (!st.soc_ok) {
+        char tmp[48];
+        snprintf(tmp, sizeof(tmp), "soc %08lX", (unsigned long)st.soc_rc);
+        boot_log_append(&st, tmp);
+    } else {
+        boot_log_append(&st, "soc ok");
     }
 
-    video_init();
-    audio_init();
-    audio_set_enabled(st.sound_on);
+    boot_paint("init: curl");
+    curl_global_init(CURL_GLOBAL_DEFAULT);
+
+    boot_paint("init: video buffers (MVD deferred)");
+    if (R_FAILED(video_init()))
+        boot_log_append(&st, "vbuf!");
+    else
+        boot_log_append(&st, "vbuf ok");
+    /* MVD stays lazy — first NAL triggers mvdstdInit. */
+    st.mvd_ok = false;
+    st.mvd_rc = 0;
+
+    boot_paint("init: ndsp (needs dspfirm.cdc)");
+    st.audio_rc = audio_init();
+    st.audio_ok = R_SUCCEEDED(st.audio_rc);
+    if (!st.audio_ok) {
+        char tmp[64];
+        snprintf(tmp, sizeof(tmp), "ndsp %08lX (dump dspfirm?)",
+                 (unsigned long)st.audio_rc);
+        boot_log_append(&st, tmp);
+        snprintf(st.status, sizeof(st.status), "audio off — dump dspfirm.cdc");
+    } else {
+        boot_log_append(&st, "ndsp ok");
+        audio_set_enabled(st.sound_on);
+    }
+
     video_set_mode(st.mode);
 
-    /* --- automatic update check on launch --- */
+    if (st.status[0] == 0 || strcmp(st.status, "offline") == 0)
+        snprintf(st.status, sizeof(st.status), "ready");
+
+    /* Visible UI before update check / network connect. */
+    ui_draw(&st);
+    gfxFlushBuffers();
+    gfxSwapBuffers();
+    gspWaitForVBlank();
+
+    /* --- automatic update check on launch (non-fatal) --- */
     launch_update_check(&st);
+    /* Refresh MVD status flags for UI (still deferred until stream). */
+    st.mvd_ok = video_mvd_ready();
+    st.mvd_rc = video_mvd_result();
     ui_draw(&st);
     gfxFlushBuffers();
     gfxSwapBuffers();
@@ -200,6 +297,8 @@ int main(int argc, char **argv) {
                 switch (type) {
                 case A3DS_PKT_VIDEO:
                     video_feed_nal(g_payload, len);
+                    st.mvd_ok = video_mvd_ready();
+                    st.mvd_rc = video_mvd_result();
                     break;
                 case A3DS_PKT_AUDIO:
                     audio_feed_pcm((const int16_t *)g_payload, len);
@@ -237,9 +336,7 @@ int main(int argc, char **argv) {
     ptmuExit();
     cfguExit();
     irrstExit();
-    hidExit();
     amExit();
-    aptExit();
     gfxExit();
     return 0;
 }

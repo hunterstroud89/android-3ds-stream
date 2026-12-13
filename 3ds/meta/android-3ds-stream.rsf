@@ -1,123 +1,199 @@
+# NCCH / ExHeader spec for android-3ds-stream.cia
+# Based on the known-good Moonlight-N3DS (zoeyjodon) New 3DS homebrew RSF.
+# v0.1.0 crashed in `loader` with R0=0xE0C046F8 (FS NotSupported) before main()
+# due to a malformed ExHeader: wrong JumpId, scrambled SVC IDs, AffinityMask=3,
+# SystemModeExt=Legacy without New3DS flags, and a missing Dependency block.
 BasicInfo:
-  Title                   : "NUCStream"
+  Title                   : $(APP_TITLE)
   CompanyCode             : "00"
-  ProductCode             : "CTR-P-A3DS"
+  ProductCode             : $(APP_PRODUCT_CODE)
   ContentType             : Application
-  Logo                    : Homebrew
+  Logo                    : Homebrew # Nintendo / Licensed / Distributed / iQue / iQueForSystem / Homebrew
 
 TitleInfo:
-  UniqueId                : 0xA3D50
   Category                : Application
-  Version                 : 2
+  UniqueId                : $(APP_UNIQUE_ID)
 
 Option:
   UseOnSD                 : true
   FreeProductCode         : true
-  EnableCompress          : true
-  EnableCrypt             : false
   MediaFootPadding        : false
+  EnableCrypt             : false
+  EnableCompress          : true
 
 AccessControlInfo:
-  CoreVersion             : 2
-  Priority                : 48
-  IdealProcessor          : 0
-  AffinityMask            : 3
-  SystemMode              : 64MB
-  SystemModeExt           : Legacy
-  DescVersion             : 2
-  ReleaseKernelMajor      : "02"
-  ReleaseKernelMinor      : "33"
-  MemoryType              : Application
-  HandleTableSize         : 512
-  IORegisterMapping:
-    - 1ff00000-1ff7ffff
-  MemoryMapping:
-    - 1f000000-1f5fffff:r
+  CoreVersion                   : 2
+  DescVersion                   : 2
+  ReleaseKernelMajor            : "02"
+  ReleaseKernelMinor            : "44"
+
+  UseExtSaveData                : false
+
   FileSystemAccess:
-    - DirectSdmc
-    - DirectSdmcWrite
+   - DirectSdmc
+   - DirectSdmcWrite
+
+  # Process Settings (must match a known-good New 3DS homebrew AccessDesc)
+  MemoryType                    : Application
+  SystemMode                    : 64MB
+  IdealProcessor                : 0
+  AffinityMask                  : 1
+  Priority                      : 16
+  MaxCpu                        : 0xFF
+  HandleTableSize               : 0x200
+  DisableDebug                  : false
+  EnableForceDebug              : false
+  CanWriteSharedPage            : true
+  CanUsePrivilegedPriority      : true
+  CanUseNonAlphabetAndNumber    : true
+  PermitMainFunctionArgument    : true
+  CanShareDeviceMemory          : true
+  RunnableOnSleep               : false
+  SpecialMemoryArrange          : true
+
+  # New 3DS exclusive — required for mvd:STD streaming workloads
+  SystemModeExt                 : 124MB
+  CpuSpeed                      : 804MHz
+  EnableL2Cache                 : true
+  CanAccessCore2                : true
+
+  IORegisterMapping:
+   - 1ff00000-1ff7ffff
+  MemoryMapping:
+   - 1f000000-1f5fffff:r
+
+  # Correct SVC IDs (v0.1.0 had several off-by-two / swapped numbers)
   SystemCallAccess:
-    ArbitrateAddress: 34
-    Break: 60
-    CancelTimer: 28
-    ClearEvent: 25
-    ClearTimer: 29
-    CloseHandle: 35
-    ConnectToPort: 43
     ControlMemory: 1
-    CreateAddressArbiter: 33
-    CreateEvent: 23
-    CreateMemoryBlock: 30
-    CreateMutex: 19
-    CreateSemaphore: 21
-    CreateThread: 8
-    CreateTimer: 26
-    DuplicateHandle: 39
-    ExitProcess: 3
-    ExitThread: 9
-    GetHandleInfo: 41
-    GetProcessId: 53
-    GetProcessIdOfThread: 54
-    GetProcessIdealProcessor: 6
-    GetProcessInfo: 55
-    GetResourceLimit: 56
-    GetResourceLimitCurrentValues: 58
-    GetResourceLimitLimitValues: 57
-    GetSystemInfo: 42
-    GetSystemTick: 40
-    GetThreadContext: 59
-    GetThreadId: 11
-    GetThreadIdealProcessor: 15
-    GetThreadPriority: 13
-    MapMemoryBlock: 31
-    OutputDebugString: 61
     QueryMemory: 2
-    ReleaseMutex: 20
-    ReleaseSemaphore: 22
-    SendSyncRequest1: 44
-    SendSyncRequest2: 45
-    SendSyncRequest3: 46
-    SendSyncRequest4: 47
-    SendSyncRequest: 48
-    SetThreadPriority: 12
-    SetTimer: 27
+    ExitProcess: 3
+    GetProcessAffinityMask: 4
+    SetProcessAffinityMask: 5
+    GetProcessIdealProcessor: 6
+    SetProcessIdealProcessor: 7
+    CreateThread: 8
+    ExitThread: 9
     SleepThread: 10
+    GetThreadPriority: 11
+    SetThreadPriority: 12
+    GetThreadAffinityMask: 13
+    SetThreadAffinityMask: 14
+    GetThreadIdealProcessor: 15
+    SetThreadIdealProcessor: 16
+    GetCurrentProcessorNumber: 17
+    Run: 18
+    CreateMutex: 19
+    ReleaseMutex: 20
+    CreateSemaphore: 21
+    ReleaseSemaphore: 22
+    CreateEvent: 23
+    SignalEvent: 24
+    ClearEvent: 25
+    CreateTimer: 26
+    SetTimer: 27
+    CancelTimer: 28
+    ClearTimer: 29
+    CreateMemoryBlock: 30
+    MapMemoryBlock: 31
     UnmapMemoryBlock: 32
+    CreateAddressArbiter: 33
+    ArbitrateAddress: 34
+    CloseHandle: 35
     WaitSynchronization1: 36
     WaitSynchronizationN: 37
+    SignalAndWait: 38
+    DuplicateHandle: 39
+    GetSystemTick: 40
+    GetHandleInfo: 41
+    GetSystemInfo: 42
+    GetProcessInfo: 43
+    GetThreadInfo: 44
+    ConnectToPort: 45
+    SendSyncRequest1: 46
+    SendSyncRequest2: 47
+    SendSyncRequest3: 48
+    SendSyncRequest4: 49
+    SendSyncRequest: 50
+    OpenProcess: 51
+    OpenThread: 52
+    GetProcessId: 53
+    GetProcessIdOfThread: 54
+    GetThreadId: 55
+    GetResourceLimit: 56
+    GetResourceLimitLimitValues: 57
+    GetResourceLimitCurrentValues: 58
+    GetThreadContext: 59
+    Break: 60
+    OutputDebugString: 61
+    ControlPerformanceCounter: 62
+    CreatePort: 71
+    CreateSessionToPort: 72
+    CreateSession: 73
+    AcceptSession: 74
+    ReplyAndReceive1: 75
+    ReplyAndReceive2: 76
+    ReplyAndReceive3: 77
+    ReplyAndReceive4: 78
+    ReplyAndReceive: 79
+    BindInterrupt: 80
+    UnbindInterrupt: 81
+    InvalidateProcessDataCache: 82
+    StoreProcessDataCache: 83
+    FlushProcessDataCache: 84
+    StartInterProcessDma: 85
+    StopDma: 86
+    GetDmaState: 87
+    RestartDma: 88
+    ControlProcessMemory: 112
+    MapProcessMemory: 113
+    UnmapProcessMemory: 114
+    Backdoor: 123
+    KernelSetState: 124
+    QueryProcessMemory: 125
+
+  # Max 34 services. Keep New3DS stream + updater essentials only.
   ServiceAccessControl:
-    - APT:U
-    - ac:u
-    - am:net
-    - am:u
-    - cfg:u
-    - fs:USER
-    - gsp::Gpu
-    - gsp::Lcd
-    - hid:USER
-    - http:C
-    - ir:rst
-    - mvd:STD
-    - nwm::UDS
-    - ptm:u
-    - soc:U
-    - ssl:C
-    - dsp::DSP
-    - y2r:u
-    - ndm:u
-    - cecd:u
-    - csnd:SND
-    - mic:u
-    - cam:u
-    - ldr:ro
-    - ir:USER
-    - boss:U
-    - news:u
-    - nfc:u
-    - qtm:u
+   - APT:U
+   - ac:u
+   - am:net
+   - cfg:u
+   - dsp::DSP
+   - fs:USER
+   - gsp::Gpu
+   - gsp::Lcd
+   - hid:USER
+   - http:C
+   - ir:rst
+   - mvd:STD
+   - ndm:u
+   - ptm:u
+   - soc:U
+   - ssl:C
+   - y2r:u
 
 SystemControlInfo:
   SaveDataSize: 0KB
   RemasterVersion: 0
+  # 256 KiB main thread — mbedTLS / libcurl handshakes need generous stack
   StackSize: 0x40000
-  JumpId: 0x000A3D5000000000
+  # Do NOT set JumpId manually; makerom derives Program ID from UniqueId.
+  # v0.1.0 set JumpId: 0x000A3D5000000000 which produced a garbage ExHeader Title ID.
+
+  Dependency:
+    ac: 0x0004013000002402
+    am: 0x0004013000001502
+    cfg: 0x0004013000001702
+    codec: 0x0004013000001802
+    dsp: 0x0004013000001a02
+    gsp: 0x0004013000001c02
+    hid: 0x0004013000001d02
+    http: 0x0004013000002902
+    ir: 0x0004013000003302
+    mcu: 0x0004013000001f02
+    mvd: 0x0004013020004102
+    ndm: 0x0004013000002b02
+    nwm: 0x0004013000002d02
+    ps: 0x0004013000003102
+    ptm: 0x0004013000002202
+    socket: 0x0004013000002e02
+    ssl: 0x0004013000002f02

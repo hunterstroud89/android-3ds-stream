@@ -69,14 +69,21 @@ void ui_draw(app_state_t *st) {
            (unsigned)(st->bitrate_bps / 1000),
            st->audio_active ? "On" : "Off");
     printf(" %s\n", st->status);
+    /* Subsystem health — soc / ndsp / mvd (lazy) */
+    printf(" soc:%s ndsp:%s mvd:%s\n",
+           st->soc_ok ? "ok" : "FAIL",
+           st->audio_ok ? "ok" : "off",
+           st->mvd_ok ? "ok" : (st->mvd_rc ? "FAIL" : "lazy"));
+    if (st->boot_log[0])
+        printf(" %s\n", st->boot_log);
 
-    /* Update offer banner */
+    /* Update offer banner (below telemetry / boot diagnostics) */
     if (st->offer_update) {
-        printf("\x1b[7;1H");
+        printf("\x1b[9;1H");
         printf("\x1b[30;42m UPDATE %s available!          \x1b[0m\n", st->update_tag);
         printf("\x1b[30;42m Tap INSTALL or dismiss UPDATE \x1b[0m\n");
     } else if (st->update_progress >= 0) {
-        printf("\x1b[7;1H");
+        printf("\x1b[9;1H");
         printf(" Downloading update... %d%%\n", st->update_progress);
         int bars = st->update_progress / 5;
         printf(" [");

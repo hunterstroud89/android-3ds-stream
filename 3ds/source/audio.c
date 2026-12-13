@@ -17,6 +17,7 @@ Result audio_init(void) {
     if (g_inited)
         return 0;
 
+    /* ndspInit fails when sdmc:/3ds/dspfirm.cdc is missing — never crash. */
     Result ret = ndspInit();
     if (R_FAILED(ret))
         return ret;
@@ -32,8 +33,14 @@ Result audio_init(void) {
 
     for (int i = 0; i < AUDIO_NUM_BUFS; i++) {
         g_audio_data[i] = (s16 *)linearAlloc(AUDIO_BUF_BYTES);
-        if (!g_audio_data[i])
+        if (!g_audio_data[i]) {
+            for (int j = 0; j < i; j++) {
+                linearFree(g_audio_data[j]);
+                g_audio_data[j] = NULL;
+            }
+            ndspExit();
             return -1;
+        }
         memset(g_audio_data[i], 0, AUDIO_BUF_BYTES);
         memset(&g_wavebufs[i], 0, sizeof(ndspWaveBuf));
         g_wavebufs[i].data_vaddr = g_audio_data[i];
@@ -58,6 +65,10 @@ void audio_exit(void) {
     }
     ndspExit();
     g_inited = false;
+}
+
+bool audio_ready(void) {
+    return g_inited;
 }
 
 void audio_set_enabled(bool on) {

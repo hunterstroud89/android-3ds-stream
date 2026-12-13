@@ -2,6 +2,11 @@
 
 New 3DS XL homebrew built as **`android-3ds-stream.cia`** (plus `.3dsx`).
 
+Version **v0.1.1** fixes a Home Menu `loader` crash (`R0=0xE0C046F8`) caused by a
+malformed ExHeader in the v0.1.0 RSF (`JumpId`, SVC table, New3DS mode, Dependencies).
+The RSF now follows the known-good Moonlight-N3DS template; MVD init is deferred until
+the first video NAL so boot cannot die in `mvdstdInit`.
+
 ## Features
 
 - **mvd:STD** hardware H.264 decode (Annex-B) → top screen Fit / Fill / Wide

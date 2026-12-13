@@ -20,6 +20,7 @@ class PacketType(IntEnum):
     CONTROL = 5
     TELEMETRY = 6
     HELLO = 7
+    LOG = 8
 
 
 def pack_header(ptype: int, flags: int = 0, length: int = 0) -> bytes:

@@ -6,6 +6,7 @@
 #include <malloc.h>
 #include <netinet/in.h>
 #include <poll.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -166,6 +167,21 @@ Result net_send_packet(uint16_t type, const void *payload, uint32_t length) {
             return -4;
     }
     return 0;
+}
+
+void net_log(const char *fmt, ...) {
+    if (g_sock < 0)
+        return;
+    char buf[200];
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vsnprintf(buf, sizeof(buf), fmt, ap);
+    va_end(ap);
+    if (n <= 0)
+        return;
+    if (n >= (int)sizeof(buf))
+        n = (int)sizeof(buf) - 1;
+    net_send_packet(A3DS_PKT_LOG, buf, (uint32_t)n);
 }
 
 int net_poll_packet(uint16_t *type, uint8_t *payload, uint32_t cap, uint32_t *out_len) {

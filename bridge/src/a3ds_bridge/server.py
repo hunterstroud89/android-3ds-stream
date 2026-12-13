@@ -23,7 +23,7 @@ from a3ds_protocol.framing import (  # noqa: E402
 from .config import BridgeConfig
 from .input_mapper import GamepadSession, parse_input_packet, touch_to_inject_msg
 from .transcoder import Transcoder, silence_pcm
-from .y700_client import Y700Client, parse_sps_size
+from .y700_client import Y700Client, parse_sps_size, wake_messages
 
 log = logging.getLogger("a3ds.server")
 
@@ -37,6 +37,7 @@ def nal_type(nal: bytes) -> int:
     return nal[off] & 0x1F
 
 
+_LAST_KEY_REQUEST = 0.0
 _CONFIG: bytes = b""  # cached tablet SPS+PPS (Annex-B), shared by all sessions
 
 
@@ -107,7 +108,7 @@ class ClientSession:
     async def run(self) -> None:
         peer = self.writer.get_extra_info("peername")
         log.info("3DS client connected: %s", peer)
-        await self.send_packet(PacketType.HELLO, b"a3ds-bridge/0.1.2")
+        await self.send_packet(PacketType.HELLO, b"a3ds-bridge/0.1.5")
         await self.transcoder.start(self.mode)
 
         self.y700 = Y700Client(self.cfg.y700_ws, self.cfg.y700_serial)
@@ -174,10 +175,37 @@ class ClientSession:
 
     async def _on_y700_ready(self) -> None:
         self._synced = False
-        if not _CONFIG:
-            log.info("no cached SPS/PPS - asking tablet encoder for a config packet")
-            self._tasks.append(asyncio.create_task(self.y700.request_config()))
+        self._spawn(self._keyframe_watchdog(1.0))
         self._tasks.append(asyncio.create_task(self._create_pad()))
+
+    def _spawn(self, coro) -> None:
+        t = asyncio.create_task(coro)
+        self._tasks.append(t)
+
+    async def _keyframe_watchdog(self, delay: float) -> None:
+        """The tablet encoder only emits an IDR when the screen changes (every
+        ~1-4 s while animating, never while static or asleep), and SPS/PPS only
+        on encoder start.  If no IDR shows up soon after we (re)started ffmpeg,
+        make the encoder restart so it emits SPS+IDR right away."""
+        global _LAST_KEY_REQUEST
+        await asyncio.sleep(delay)
+        if self._closed or self._synced or not self.y700 or not self.y700.ready:
+            return
+        now = time.monotonic()
+        if now - _LAST_KEY_REQUEST < 4.0:
+            await asyncio.sleep(4.0 - (now - _LAST_KEY_REQUEST))
+            if self._closed or self._synced or not self.y700 or not self.y700.ready:
+                return
+        _LAST_KEY_REQUEST = time.monotonic()
+        log.info("no IDR yet - waking tablet + asking encoder for a fresh keyframe")
+        try:
+            # a sleeping tablet produces no frames at all; wake it first
+            await self.y700.send_control(wake_messages()[0])
+            await self.y700.send_control(wake_messages()[1])
+            await asyncio.sleep(0.4)
+            await self.y700.request_config()
+        except Exception as e:
+            log.warning("keyframe request failed: %s", e)
 
     async def _create_pad(self) -> None:
         # the web gateway also waits ~600 ms before creating the UHID device
@@ -201,6 +229,8 @@ class ClientSession:
             await self.transcoder.write_h264(nal)
             return
         if t == 5:
+            if not _CONFIG:
+                return  # cannot decode without SPS/PPS; the watchdog will ask for them
             if not self._synced:
                 self._synced = True
                 log.info("tablet video: first IDR")
@@ -322,6 +352,8 @@ class ClientSession:
     async def _handle(self, ptype: int, payload: bytes) -> None:
         if ptype == PacketType.INPUT:
             await self._handle_input(payload)
+        elif ptype == PacketType.LOG:
+            log.info("[3DS] %s", payload[:400].decode("utf-8", "replace").rstrip("\0\n"))
         elif ptype == PacketType.TOUCH:
             pass  # absolute touch is derived from INPUT with real stream dimensions
         elif ptype == PacketType.CONTROL and payload:
@@ -332,17 +364,28 @@ class ClientSession:
                     self.mode = arg0 if arg0 in (0, 1, 2) else 0
                     self._need_key = True
                     await self.transcoder.start(self.mode)
+                    self._synced = False  # new ffmpeg needs an IDR to start
+                    self._spawn(self._keyframe_watchdog(0.6))
             elif opcode == 1:  # mute
                 self.mute = bool(arg0)
 
 
 async def run_server(cfg: BridgeConfig) -> None:
     load_config_cache(cfg)
+    live: set = set()  # strong refs: the loop only holds tasks weakly
+
     async def _on_client(
         reader: asyncio.StreamReader, writer: asyncio.StreamWriter
     ) -> None:
-        session = ClientSession(reader, writer, cfg)
-        await session.run()
+        task = asyncio.current_task()
+        if task is not None:
+            live.add(task)
+        try:
+            session = ClientSession(reader, writer, cfg)
+            await session.run()
+        finally:
+            if task is not None:
+                live.discard(task)
 
     server = await asyncio.start_server(_on_client, cfg.listen_host, cfg.listen_port)
     addrs = ", ".join(str(s.getsockname()) for s in server.sockets or [])

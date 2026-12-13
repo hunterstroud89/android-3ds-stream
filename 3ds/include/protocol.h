@@ -18,7 +18,7 @@ extern "C" {
 #define A3DS_CONTROL_SIZE   8
 #define A3DS_TELEMETRY_SIZE 32
 #define A3DS_DSP_RATE       32728
-#define A3DS_APP_VERSION    "0.1.4"
+#define A3DS_APP_VERSION    "0.1.5"
 #define A3DS_GH_OWNER       "hunterstroud89"
 #define A3DS_GH_REPO        "android-3ds-stream"
 #define A3DS_CIA_ASSET      "android-3ds-stream.cia"
@@ -30,7 +30,8 @@ enum a3ds_packet_type {
     A3DS_PKT_TOUCH     = 4,
     A3DS_PKT_CONTROL   = 5,
     A3DS_PKT_TELEMETRY = 6,
-    A3DS_PKT_HELLO     = 7
+    A3DS_PKT_HELLO     = 7,
+    A3DS_PKT_LOG       = 8
 };
 
 enum a3ds_video_mode {

@@ -47,6 +47,8 @@ void net_exit(void);
 Result net_connect(const char *host, uint16_t port);
 void net_disconnect(void);
 bool net_is_connected(void);
+/* Sends a LOG packet (shown as [3DS] ... in journalctl -u a3ds-bridge). No-op when offline. */
+void net_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 Result net_send_packet(uint16_t type, const void *payload, uint32_t length);
 /* Non-blocking poll; returns 1 if a full packet was read into type/payload. */
 int net_poll_packet(uint16_t *type, uint8_t *payload, uint32_t cap, uint32_t *out_len);
@@ -57,6 +59,10 @@ void video_exit(void);
 void video_set_mode(ui_video_mode_t mode);
 void video_feed_nal(const uint8_t *data, uint32_t length);
 void video_present(void);
+void video_update_screen(void); /* top screen wide on/off; call before drawing */
+void video_reset(void);         /* forget the current picture (reconnect/disconnect) */
+void video_log_state(void);
+void video_stats_tick(void);
 
 /* audio.c */
 Result audio_init(void);

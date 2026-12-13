@@ -37,7 +37,12 @@ static MVDSTD_Config g_mvdcfg;
 static bool g_mvd_ok = false;
 static bool g_mvd_tried = false;
 static u64 g_last_frame_ms = 0;
-static bool g_have_frame = false;
+static bool g_have_frame = false;   /* g_outbuf holds a valid picture of g_vw x g_vh */
+static bool g_ever_frame = false;   /* a picture has been shown since (re)connect */
+static bool g_wide_applied = false;
+static u32 g_rx_nals = 0, g_dec_ok = 0, g_rendered = 0, g_proc_calls = 0, g_err_logs = 0;
+static u32 g_last_rx = 0;
+static u64 g_last_stats_ms = 0;
 static u32 g_vw = 400, g_vh = 240; /* current stream size (from SPS) */
 
 bool g_mvd_failed_reported = false;
@@ -70,6 +75,7 @@ static bool ensure_mvd(void) {
     Result ret = mvdstdInit(MVDMODE_VIDEOPROCESSING, MVD_INPUT_H264,
                             MVD_OUTPUT_BGR565, MVD_DEFAULT_WORKBUF_SIZE, NULL);
     g_mvd_ok = R_SUCCEEDED(ret);
+    net_log("mvdstdInit ret=0x%08lX ok=%d in=%p out=%p", (unsigned long)ret, g_mvd_ok, (void *)g_inbuf, (void *)g_outbuf);
     if (!g_mvd_ok) {
         g_mvd_failed_reported = true;
         return false;
@@ -93,12 +99,50 @@ void video_exit(void) {
     }
     g_mvd_tried = false;
     g_have_frame = false;
+    g_ever_frame = false;
 }
 
 void video_set_mode(ui_video_mode_t mode) {
     g_mode = mode;
-    gfxSetWide(mode == UI_MODE_WIDE);
+    /* The top screen only goes 800 px wide while wide video is actually showing
+     * (see video_update_screen); the status UI is drawn at 400 px. */
     /* stream size follows from the next SPS the bridge sends */
+}
+
+void video_update_screen(void) {
+    bool want = (g_mode == UI_MODE_WIDE) && video_active();
+    if (want != g_wide_applied) {
+        gfxSetWide(want);
+        g_wide_applied = want;
+        net_log("gfxSetWide(%d)", want);
+    }
+}
+
+void video_reset(void) {
+    g_have_frame = false;
+    g_ever_frame = false;
+    g_last_frame_ms = 0;
+    g_vw = 400;
+    g_vh = 240;
+    if (g_mvd_ok)
+        configure_mvd();
+}
+
+void video_log_state(void) {
+    net_log("video: mode=%d wide_applied=%d mvd_ok=%d tried=%d stream=%ux%u", (int)g_mode,
+            g_wide_applied, g_mvd_ok, g_mvd_tried, (unsigned)g_vw, (unsigned)g_vh);
+}
+
+void video_stats_tick(void) {
+    u64 now = osGetTime();
+    if (now - g_last_stats_ms < 2000)
+        return;
+    g_last_stats_ms = now;
+    if (g_rx_nals == g_last_rx && (now / 2000) % 5 != 0)
+        return; /* idle: only every ~10 s */
+    g_last_rx = g_rx_nals;
+    net_log("stats rx=%u dec=%u ren=%u out=%ux%u act=%d", (unsigned)g_rx_nals, (unsigned)g_dec_ok,
+            (unsigned)g_rendered, (unsigned)g_vw, (unsigned)g_vh, (int)video_active());
 }
 
 /* ---- SPS width/height (H.264 7.3.2.1) ---------------------------------- */
@@ -221,33 +265,61 @@ static void process_one_nal(const u8 *nal, size_t nal_size) {
         return;
 
     u8 nal_type = nal[3] & 0x1F;
+    g_rx_nals++;
     if (nal_type == 7) {
         u32 w = 0, h = 0;
-        if (video_parse_sps(nal + 3, nal_size - 3, &w, &h) &&
-            (w != g_vw || h != g_vh) && w <= OUT_MAX_W && h <= OUT_MAX_H &&
-            (w % 16) == 0 && (h % 16) == 0) {
+        if (!video_parse_sps(nal + 3, nal_size - 3, &w, &h)) {
+            net_log("sps parse failed (%u bytes)", (unsigned)nal_size);
+        } else if (w > OUT_MAX_W || h > OUT_MAX_H || (w % 16) != 0 || (h % 16) != 0) {
+            net_log("sps %ux%u rejected", (unsigned)w, (unsigned)h);
+        } else if (w != g_vw || h != g_vh) {
+            net_log("sps %ux%u -> reconfig (was %ux%u)", (unsigned)w, (unsigned)h, (unsigned)g_vw,
+                    (unsigned)g_vh);
             g_vw = w;
             g_vh = h;
             configure_mvd();
             g_have_frame = false;
+        } else if (g_proc_calls < 5) {
+            net_log("sps %ux%u (same)", (unsigned)w, (unsigned)h);
         }
     }
 
     memmove(g_inbuf, nal, nal_size);
     GSPGPU_FlushDataCache(g_inbuf, nal_size);
 
-    Result ret = mvdstdProcessVideoFrame(g_inbuf, nal_size, 0, NULL);
-    if (!MVD_CHECKNALUPROC_SUCCESS(ret))
+    MVDSTD_ProcessNALUnitOut pout;
+    memset(&pout, 0, sizeof(pout));
+    Result ret = mvdstdProcessVideoFrame(g_inbuf, nal_size, 0, &pout);
+    bool okres = MVD_CHECKNALUPROC_SUCCESS(ret);
+    if (g_proc_calls < 5 || (!okres && g_err_logs < 20)) {
+        if (!okres)
+            g_err_logs++;
+        net_log("proc#%u nal=%u size=%u ret=0x%08lX rem=%u", (unsigned)g_proc_calls, (unsigned)nal_type,
+                (unsigned)nal_size, (unsigned long)ret, (unsigned)pout.remaining_size);
+    }
+    g_proc_calls++;
+    if (!okres)
         return;
+    g_dec_ok++;
     /* same rule as devkitPro's 3ds-examples/mvd (one NAL per call) */
     if (ret == MVD_STATUS_PARAMSET || ret == MVD_STATUS_INCOMPLETEPROCESSING)
         return;
 
-    ret = mvdstdRenderVideoFrame(&g_mvdcfg, true);
-    if (ret != MVD_STATUS_OK)
+    Result rr = mvdstdRenderVideoFrame(&g_mvdcfg, true);
+    if (rr != MVD_STATUS_OK) {
+        if (g_err_logs < 20) {
+            g_err_logs++;
+            net_log("render ret=0x%08lX (proc ret=0x%08lX nal=%u)", (unsigned long)rr, (unsigned long)ret,
+                    (unsigned)nal_type);
+        }
         return;
+    }
     GSPGPU_InvalidateDataCache(g_outbuf, g_vw * g_vh * 2);
     g_have_frame = true;
+    g_ever_frame = true;
+    g_rendered++;
+    if (g_rendered <= 3)
+        net_log("rendered #%u %ux%u", (unsigned)g_rendered, (unsigned)g_vw, (unsigned)g_vh);
     g_last_frame_ms = osGetTime();
 }
 
@@ -330,5 +402,6 @@ void video_present(void) {
 
 /* True while decoded frames are arriving (top screen belongs to MVD). */
 bool video_active(void) {
-    return g_last_frame_ms != 0 && (osGetTime() - g_last_frame_ms) < 1500;
+    /* Stay on the picture while connected: a static tablet screen sends no frames. */
+    return g_ever_frame && net_is_connected();
 }

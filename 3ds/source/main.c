@@ -25,12 +25,16 @@ static void apply_telemetry(app_state_t *st, const uint8_t *p, uint32_t len) {
 
 static void do_reconnect(app_state_t *st) {
     net_disconnect();
+    video_reset();
     st->connected = false;
     snprintf(st->status, sizeof(st->status), "connecting...");
     Result r = net_connect(st->host, st->port);
     if (R_SUCCEEDED(r)) {
         st->connected = true;
         snprintf(st->status, sizeof(st->status), "connected");
+        net_log("hello v%s mode=%d sound=%d touchpad=%d", APP_VERSION, (int)st->mode, (int)st->sound_on,
+                (int)st->touchpad);
+        video_log_state();
         uint8_t ctrl[8] = {0};
         ctrl[0] = A3DS_CTRL_SET_MODE;
         ctrl[1] = (uint8_t)st->mode;
@@ -195,6 +199,7 @@ int main(int argc, char **argv) {
             case UI_ACT_MODE:
                 st.mode = (ui_video_mode_t)(((int)st.mode + 1) % 3);
                 video_set_mode(st.mode);
+                net_log("mode -> %d", (int)st.mode);
                 if (net_is_connected()) {
                     uint8_t ctrl[8] = {0};
                     ctrl[0] = A3DS_CTRL_SET_MODE;
@@ -261,6 +266,7 @@ int main(int argc, char **argv) {
                 }
             }
             if (n < 0) {
+                video_reset();
                 st.connected = false;
                 snprintf(st.status, sizeof(st.status), "disconnected");
             }
@@ -270,6 +276,7 @@ int main(int argc, char **argv) {
         }
 
         video_present();
+        video_stats_tick();
         ui_draw(&st);
 
         gfxFlushBuffers();

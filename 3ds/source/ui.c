@@ -247,6 +247,7 @@ static void draw_top_status(app_state_t *st, bool video_waiting) {
 static bool g_top_video_fmt = false;
 
 void ui_draw(app_state_t *st) {
+    video_update_screen();
     bool vid = video_active();
     if (vid != g_top_video_fmt) {
         gfxSetScreenFormat(GFX_TOP, vid ? GSP_RGB565_OES : GSP_BGR8_OES);

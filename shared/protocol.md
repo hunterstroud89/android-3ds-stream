@@ -24,6 +24,7 @@ Payload follows immediately. Max payload: `1_048_576` bytes.
 | 5 | `CONTROL` | Bidirectional | `ControlPacket` |
 | 6 | `TELEMETRY` | Bridge → 3DS | `TelemetryPacket` |
 | 7 | `HELLO` | Bidirectional | UTF-8 capability string |
+| 8 | `LOG` | 3DS → Bridge | UTF-8 debug line, logged as `[3DS] ...` |
 
 ## InputPacket (32 bytes, little-endian)
 
